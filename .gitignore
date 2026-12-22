@@ -1,0 +1,4 @@
+# Written by check.sh, since it holds this machine's paths.
+antt-project.json
+.cache/
+bazel-*

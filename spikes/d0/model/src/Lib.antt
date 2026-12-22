@@ -1,0 +1,8 @@
+-- D0: one value, replaced atomically on a disk that may lose, reorder and tear unsynced writes.
+--
+-- Read Disk (what we assume of disks) and Claim (what we promise). The checker reads Proofs.
+pub mod Disk
+pub mod Protocol
+pub mod Claim
+pub mod Proofs
+pub mod Refutations

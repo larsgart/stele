@@ -1,0 +1,80 @@
+-- Planted bugs. The claim refuses each of these protocols, so it isn't true of everything.
+
+from Prim.Native.Nat use ℕ, suc, zero
+from stele.Claim use Finds, FindsEither, Throughout
+from stele.Disk use Leaves, Op, Place, cell, failed_sync, put, restart, run, selector, sync
+from stele.Protocol use fill
+from std.Bool use false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ◌≡◌, refl
+
+-- A file whose value is 5, and whose spare slot holds 0.
+abbrev at_first : Place → ℕ
+at_first selector = 0
+at_first (cell false _) = 5
+at_first (cell true _) = 0
+
+-- The selector reached the disk, and the new value didn't.
+abbrev torn : Place → ℕ
+torn selector = 1
+torn (cell false _) = 5
+torn (cell true _) = 0
+
+head_of : List ℕ → ℕ
+head_of [] = 0
+head_of (x ∷ _) = x
+
+abbrev only : ℕ → List ℕ
+only x = x ∷ []
+
+neither : (only 0 ≡ only 5) ⊎ (only 0 ≡ only 7) → ⊥
+unfolding head_of
+neither (inl e) = let is : ◌≡◌ {A = ℕ} 0 5 = ap head_of e in absurd (omega is)
+neither (inr e) = let is : ◌≡◌ {A = ℕ} 0 7 = ap head_of e in absurd (omega is)
+
+-- It points at the new value before that is synced.
+abbrev hasty : List Op
+hasty = fill true 0 (7 ∷ []) (put selector 1 ∷ sync ∷ [])
+
+hasty-leaves : Leaves (run (put (cell true 0) 7 ∷ put selector 1 ∷ []) (restart at_first)) torn
+hasty-leaves selector = inl refl
+hasty-leaves (cell false _) = inl refl
+hasty-leaves (cell true zero) = inr (inl refl)
+hasty-leaves (cell true (suc _)) = inl refl
+
+pub hasty-loses : Throughout (FindsEither (5 ∷ []) (7 ∷ [])) hasty (restart at_first) → ⊥
+hasty-loses all = neither (all.2.2.0 torn hasty-leaves)
+
+-- Its first sync fails, and it tries again instead of stopping. The second sync succeeds and settles nothing.
+abbrev stubborn : List Op
+stubborn = fill true 0 (7 ∷ []) (failed_sync ∷ sync ∷ put selector 1 ∷ sync ∷ [])
+
+stubborn-leaves : Leaves (run stubborn (restart at_first)) torn
+stubborn-leaves selector = inl refl
+stubborn-leaves (cell false _) = inl refl
+stubborn-leaves (cell true zero) = inr (inr (inl refl))
+stubborn-leaves (cell true (suc _)) = inl refl
+
+pub stubborn-loses : Throughout (FindsEither (5 ∷ []) (7 ∷ [])) stubborn (restart at_first) → ⊥
+stubborn-loses all = neither (all.2.2.2.2.2.0 torn stubborn-leaves)
+
+-- It acknowledges the value before the last sync, so a crash can still bring back the old one.
+abbrev early : List Op
+early = fill true 0 (7 ∷ []) (sync ∷ put selector 1 ∷ [])
+
+abbrev undone : Place → ℕ
+undone selector = 0
+undone (cell false _) = 5
+undone (cell true zero) = 7
+undone (cell true (suc _)) = 0
+
+early-leaves : Leaves (run early (restart at_first)) undone
+early-leaves selector = inr (inl refl)
+early-leaves (cell false _) = inl refl
+early-leaves (cell true zero) = inl refl
+early-leaves (cell true (suc _)) = inl refl
+
+pub early-loses : Finds (7 ∷ []) (run early (restart at_first)) → ⊥
+unfolding head_of
+early-loses finds = let is : ◌≡◌ {A = ℕ} 5 7 = ap head_of (finds undone early-leaves) in absurd (omega is)

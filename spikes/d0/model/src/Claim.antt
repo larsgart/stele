@@ -1,0 +1,59 @@
+-- What we promise. `Proofs` has a term of each type here.
+
+from Prim.Native.Nat use ℕ, suc, zero
+from stele.Disk use Disk, Leaves, Op, Place, failed_sync, restart, run, selector, step
+from stele.Protocol use commit, flag, read_slot, recover
+from std.Bool use Bool, not
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+abbrev pub size_of : List ℕ → ℕ
+size_of [] = zero
+size_of (_ ∷ rest) = suc (size_of rest)
+
+-- However the disk crashes, recovery finds just this value.
+abbrev pub Finds : List ℕ → Disk → Type 0
+Finds value d = (after : Place → ℕ) → Leaves d after → recover (size_of value) after ≡ value
+
+abbrev pub FindsEither : (old new : List ℕ) → Disk → Type 0
+FindsEither old new d =
+    (after : Place → ℕ) → Leaves d after
+    → (recover (size_of old) after ≡ old) ⊎ (recover (size_of old) after ≡ new)
+
+-- It holds before the first step, between any two, and after the last, also if the step there was a sync that failed.
+abbrev pub Throughout : (Disk → Type 0) → List Op → Disk → Type 0
+Throughout Holds [] d = Holds d × Holds (step failed_sync d)
+Throughout Holds (op ∷ rest) d = Holds d × Holds (step failed_sync d) × Throughout Holds rest (step op d)
+
+-- A disk on which `value` is durable, in this slot, and which no failed sync has spoiled.
+abbrev pub Commits : (Settled : Bool → List ℕ → Disk → Type 0) → Type 0
+Commits Settled =
+    (s : Bool) (old new : List ℕ) (d : Disk)
+    → size_of new ≡ size_of old
+    → Settled s old d
+    → Throughout (FindsEither old new) (commit s new) d
+      × Settled (not s) new (run (commit s new) d)
+
+abbrev pub Restarts : (Settled : Bool → List ℕ → Disk → Type 0) → Type 0
+Restarts Settled =
+    (s : Bool) (value : List ℕ) (d : Disk) (after : Place → ℕ)
+    → Settled s value d → Leaves d after
+    → Settled s value (restart after)
+
+-- A new file, or any that recovery can read, is settled. So the claim isn't about disks that don't exist.
+abbrev pub Starts : (Settled : Bool → List ℕ → Disk → Type 0) → Type 0
+Starts Settled =
+    (s : Bool) (value : List ℕ) (found : Place → ℕ)
+    → found selector ≡ flag s
+    → read_slot found s 0 (size_of value) ≡ value
+    → Settled s value (restart found)
+
+-- The whole claim. Some notion of a settled disk is found by recovery, is kept by every commit and every restart,
+-- and until a commit ends, a crash gives the old value or the new one, and never a mixture.
+pub record Atomic : Type 1 where
+  pub Settled : Bool → List ℕ → Disk → Type 0
+  pub starts : Starts Settled
+  pub finds : (s : Bool) (value : List ℕ) (d : Disk) → Settled s value d → Finds value d
+  pub commits : Commits Settled
+  pub restarts : Restarts Settled

@@ -1,0 +1,274 @@
+from Prim.Native.Nat use ℕ, suc, zero, ◌<◌
+from stele.Claim use Atomic, Commits, Finds, FindsEither, Restarts, Starts, Throughout, size_of
+from stele.Disk use
+    Disk, In, Leaves, Op, Place, cell, failed_sync, pick, put, restart, run, same, same_index, selector, step, sync
+from stele.Protocol use fill, flag, read_slot, recover, slot_of
+from std.Bool use Bool, false, not, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev Only : List ℕ → ℕ → Type 0
+Only xs v = (y : ℕ) → In y xs → y ≡ v
+
+-- From index `i` on, the slot's cells can hold only these.
+abbrev Held : (Place → List ℕ) → Bool → ℕ → List ℕ → Type 0
+Held _ _ _ [] = Unit {0}
+Held may s i (x ∷ rest) = Only (may (cell s i)) x × Held may s (suc i) rest
+
+abbrev Shows : (Place → ℕ) → Bool → ℕ → List ℕ → Type 0
+Shows _ _ _ [] = Unit {0}
+Shows view s i (x ∷ rest) = (view (cell s i) ≡ x) × Shows view s (suc i) rest
+
+record Settled (s : Bool) (value : List ℕ) (d : Disk) : Type 0 where
+  points : Only (d.may selector) (flag s)
+  holds : Held d.may s 0 value
+  unstuck : (p : Place) → d.stuck p ≡ []
+  seen : (p : Place) → In (d.view p) (d.may p)
+
+slot-flag : (s : Bool) → slot_of (flag s) ≡ s
+slot-flag true = refl
+slot-flag false = refl
+
+index-self : (i : ℕ) → same_index i i ≡ true
+index-self zero = refl
+index-self (suc i) = index-self i
+
+index-below : (j i : ℕ) → j < i → same_index j i ≡ false
+index-below zero zero h = absurd omega
+index-below zero (suc i) h = refl
+index-below (suc j) zero h = absurd omega
+index-below (suc j) (suc i) h = index-below j i (omega h)
+
+-- A write to one slot leaves the other alone.
+other {ℓ} : {A : Type ℓ} (s : Bool) (j i : ℕ) (a b : A) → pick (same (cell s j) (cell (not s) i)) a b ≡ b
+other true _ _ _ _ = refl
+other false _ _ _ _ = refl
+
+own {ℓ} : {A : Type ℓ} (s : Bool) (j i : ℕ) (a b : A)
+    → pick (same (cell s j) (cell s i)) a b ≡ pick (same_index j i) a b
+own true _ _ _ _ = refl
+own false _ _ _ _ = refl
+
+read-held : (may : Place → List ℕ) (after : Place → ℕ) (s : Bool) (i : ℕ) (value : List ℕ)
+    → ((p : Place) → In (after p) (may p))
+    → Held may s i value
+    → read_slot after s i (size_of value) ≡ value
+read-held _ _ _ _ [] _ _ = refl
+read-held may after s i (x ∷ rest) left held =
+    ap (λ y. y ∷ read_slot after s (suc i) (size_of rest)) (held.0 (after (cell s i)) (left (cell s i)))
+    ∙ ap (λ ys. x ∷ ys) (read-held may after s (suc i) rest left held.1)
+
+-- What recovery finds once the selector's crash value is known.
+found : (d : Disk) (after : Place → ℕ) (s : Bool) (value : List ℕ)
+    → Leaves d after → after selector ≡ flag s → Held d.may s 0 value
+    → recover (size_of value) after ≡ value
+found d after s value left points held =
+    ap (λ t. read_slot after t 0 (size_of value)) (ap slot_of points ∙ slot-flag s)
+    ∙ read-held d.may after s 0 value left held
+
+finds : (s : Bool) (value : List ℕ) (d : Disk) → Settled s value d → Finds value d
+finds s value d it after left = found d after s value left (it.points _ (left selector)) it.holds
+
+held-other : (d : Disk) (s : Bool) (j i x : ℕ) (value : List ℕ)
+    → Held d.may s j value → Held (step (put (cell (not s) i) x) d).may s j value
+held-other d s j i x [] _ = tt
+held-other d s j i x (v ∷ rest) held =
+    (subst (λ xs. Only xs v) (sym (other s j i (x ∷ d.may (cell s j)) (d.may (cell s j)))) held.0,
+      held-other d s (suc j) i x rest held.1)
+
+seen-put : (d : Disk) (at p : Place) (x : ℕ)
+    → In (d.view p) (d.may p)
+    → In ((step (put at x) d).view p) ((step (put at x) d).may p)
+seen-put d at p x seen = go (same p at)
+  where
+    go : (b : Bool) → In (pick b x (d.view p)) (pick b (x ∷ d.may p) (d.may p))
+    go true = inl refl
+    go false = seen
+
+settled-put : (s : Bool) (value : List ℕ) (d : Disk) (i x : ℕ)
+    → Settled s value d → Settled s value (step (put (cell (not s) i) x) d)
+settled-put s value d i x it = record {
+  points = it.points;
+  holds = held-other d s 0 i x value it.holds;
+  unstuck = it.unstuck;
+  seen = λ p. seen-put d (cell (not s) i) p x (it.seen p);
+}
+
+-- The disk once a slot is filled, before any sync.
+abbrev filled : Bool → ℕ → List ℕ → Disk → Disk
+filled _ _ [] d = d
+filled t i (x ∷ rest) d = filled t (suc i) rest (step (put (cell t i) x) d)
+
+run-fill : (t : Bool) (i : ℕ) (value : List ℕ) (next : List Op) (d : Disk)
+    → run (fill t i value next) d ≡ run next (filled t i value d)
+run-fill _ _ [] _ _ = refl
+run-fill t i (x ∷ rest) next d = run-fill t (suc i) rest next (step (put (cell t i) x) d)
+
+settled-filled : (s : Bool) (value : List ℕ) (i : ℕ) (new : List ℕ) (d : Disk)
+    → Settled s value d → Settled s value (filled (not s) i new d)
+settled-filled _ _ _ [] _ it = it
+settled-filled s value i (x ∷ rest) d it =
+    settled-filled s value (suc i) rest (step (put (cell (not s) i) x) d) (settled-put s value d i x it)
+
+view-below : (t : Bool) (j i : ℕ) (value : List ℕ) (d : Disk)
+    → j < i → (filled t i value d).view (cell t j) ≡ d.view (cell t j)
+view-below _ _ _ [] _ _ = refl
+view-below t j i (x ∷ rest) d below =
+    view-below t j (suc i) rest (step (put (cell t i) x) d) (omega below)
+    ∙ own t j i x (d.view (cell t j))
+    ∙ ap (λ b. pick b x (d.view (cell t j))) (index-below j i below)
+
+shows-filled : (t : Bool) (i : ℕ) (value : List ℕ) (d : Disk) → Shows (filled t i value d).view t i value
+shows-filled _ _ [] _ = tt
+shows-filled t i (x ∷ rest) d =
+    (view-below t i (suc i) rest (step (put (cell t i) x) d) omega
+      ∙ own t i i x (d.view (cell t i))
+      ∙ ap (λ b. pick b x (d.view (cell t i))) (index-self i),
+      shows-filled t (suc i) rest (step (put (cell t i) x) d))
+
+-- A sync that succeeds leaves just what was seen, if none failed before.
+only-synced : (d : Disk) (p : Place) (v : ℕ)
+    → d.stuck p ≡ [] → d.view p ≡ v → Only ((step sync d).may p) v
+only-synced d p v unstuck is y (inl e) = e ∙ is
+only-synced d p v unstuck is y (inr stuck) = absurd (subst (In y) unstuck stuck)
+
+held-synced : (d : Disk) (s : Bool) (i : ℕ) (value : List ℕ)
+    → ((p : Place) → d.stuck p ≡ []) → Shows d.view s i value → Held (step sync d).may s i value
+held-synced _ _ _ [] _ _ = tt
+held-synced d s i (x ∷ rest) unstuck shows =
+    (only-synced d (cell s i) x (unstuck _) shows.0, held-synced d s (suc i) rest unstuck shows.1)
+
+shows-held : (d : Disk) (s : Bool) (i : ℕ) (value : List ℕ)
+    → ((p : Place) → In (d.view p) (d.may p)) → Held d.may s i value → Shows d.view s i value
+shows-held _ _ _ [] _ _ = tt
+shows-held d s i (x ∷ rest) seen held =
+    (held.0 _ (seen (cell s i)), shows-held d s (suc i) rest seen held.1)
+
+settled-sync : (s : Bool) (value : List ℕ) (d : Disk)
+    → d.view selector ≡ flag s → Shows d.view s 0 value → ((p : Place) → d.stuck p ≡ [])
+    → Settled s value (step sync d)
+settled-sync s value d points shows unstuck = record {
+  points = only-synced d selector (flag s) (unstuck _) points;
+  holds = held-synced d s 0 value unstuck shows;
+  unstuck = unstuck;
+  seen = λ _. inl refl;
+}
+
+-- While the spare slot is being filled, the old value is still settled, so whatever follows from that holds.
+throughout-fill : (H : Disk → Type 0) (s : Bool) (old : List ℕ) (i : ℕ) (new : List ℕ) (next : List Op) (d : Disk)
+    → ((e : Disk) → Settled s old e → H e × H (step failed_sync e))
+    → Settled s old d
+    → Throughout H next (filled (not s) i new d)
+    → Throughout H (fill (not s) i new next) d
+throughout-fill _ _ _ _ [] _ _ _ _ later = later
+throughout-fill H s old i (x ∷ rest) next d each it later =
+    let now = each d it in
+    (now.0, now.1,
+      throughout-fill H s old (suc i) rest next (step (put (cell (not s) i) x) d) each
+        (settled-put s old d i x it) later)
+
+-- The disk after each part of a commit.
+abbrev written : Bool → List ℕ → Disk → Disk
+written s new d = filled (not s) 0 new d
+
+abbrev synced : Bool → List ℕ → Disk → Disk
+synced s new d = step sync (written s new d)
+
+abbrev pointed : Bool → List ℕ → Disk → Disk
+pointed s new d = step (put selector (flag (not s))) (synced s new d)
+
+was : (s : Bool) (old new : List ℕ) (d : Disk) → Settled s old d → Settled s old (written s new d)
+was s old new d it = settled-filled s old 0 new d it
+
+kept : (s : Bool) (old new : List ℕ) (d : Disk) → Settled s old d → Settled s old (synced s new d)
+kept s old new d it =
+    let w = was s old new d it in
+    settled-sync s old (written s new d) (w.points _ (w.seen selector))
+      (shows-held (written s new d) s 0 old w.seen w.holds) w.unstuck
+
+new-held : (s : Bool) (old new : List ℕ) (d : Disk)
+    → Settled s old d → Held (synced s new d).may (not s) 0 new
+new-held s old new d it =
+    held-synced (written s new d) (not s) 0 new (was s old new d it).unstuck (shows-filled (not s) 0 new d)
+
+done : (s : Bool) (old new : List ℕ) (d : Disk)
+    → Settled s old d → Settled (not s) new (step sync (pointed s new d))
+done s old new d it =
+    settled-sync (not s) new (pointed s new d) refl (shows-filled (not s) 0 new d) (was s old new d it).unstuck
+
+finds-new : (t : Bool) (old new : List ℕ) → size_of new ≡ size_of old → (e : Disk) (after : Place → ℕ)
+    → Leaves e after → after selector ≡ flag t → Held e.may t 0 new
+    → recover (size_of old) after ≡ new
+finds-new t old new same_size e after left points held =
+    ap (λ n. recover n after) (sym same_size) ∙ found e after t new left points held
+
+from-old : (s : Bool) (old new : List ℕ) (e : Disk)
+    → Settled s old e → FindsEither old new e × FindsEither old new (step failed_sync e)
+from-old s old new e is =
+    (λ after left. inl (finds s old e is after left), λ after left. inl (finds s old e is after left))
+
+from-new : (t : Bool) (old new : List ℕ) → size_of new ≡ size_of old → (e : Disk)
+    → Settled t new e → FindsEither old new e
+from-new t old new same_size e is after left =
+    inr (finds-new t old new same_size e after left (is.points _ (left selector)) is.holds)
+
+-- The selector is written and not synced, so a crash picks between two values that are both durable.
+between : (s : Bool) (old new : List ℕ) (d : Disk) → size_of new ≡ size_of old → Settled s old d
+    → FindsEither old new (pointed s new d)
+between s old new d same_size it after left = go (left selector)
+  where
+    go : In (after selector) (flag (not s) ∷ (synced s new d).may selector)
+        → (recover (size_of old) after ≡ old) ⊎ (recover (size_of old) after ≡ new)
+    go (inl e) =
+        inr (finds-new (not s) old new same_size (pointed s new d) after left e (new-held s old new d it))
+    go (inr e) =
+        let k = kept s old new d it in
+        inl (found (pointed s new d) after s old left (k.points _ e) k.holds)
+
+commits : Commits Settled
+commits s old new d same_size it =
+    let one = from-old s old new (written s new d) (was s old new d it) in
+    let two = from-old s old new (synced s new d) (kept s old new d it) in
+    let three = between s old new d same_size it in
+    let last = done s old new d it in
+    let four = from-new (not s) old new same_size (step sync (pointed s new d)) last in
+    (throughout-fill (FindsEither old new) s old 0 new (sync ∷ put selector (flag (not s)) ∷ sync ∷ []) d
+        (from-old s old new) it
+        (one.0, one.1, (two.0, two.1, (three, three, (four, four)))),
+      subst (Settled (not s) new)
+        (sym (run-fill (not s) 0 new (sync ∷ put selector (flag (not s)) ∷ sync ∷ []) d)) last)
+
+only-one : (v x : ℕ) → x ≡ v → Only (x ∷ []) v
+only-one v x is y (inl e) = e ∙ is
+only-one v x is y (inr none) = absurd none
+
+first : ℕ → List ℕ → ℕ
+first d [] = d
+first _ (x ∷ _) = x
+
+rest_of : List ℕ → List ℕ
+rest_of [] = []
+rest_of (_ ∷ rest) = rest
+
+held-start : (w : Place → ℕ) (s : Bool) (i : ℕ) (value : List ℕ)
+    → read_slot w s i (size_of value) ≡ value → Held (restart w).may s i value
+unfolding first rest_of
+held-start _ _ _ [] _ = tt
+held-start w s i (x ∷ rest) is =
+    (only-one x (w (cell s i)) (ap (first 0) is), held-start w s (suc i) rest (ap rest_of is))
+
+starts : Starts Settled
+starts s value w points reads = record {
+  points = only-one (flag s) (w selector) points;
+  holds = held-start w s 0 value reads;
+  unstuck = λ _. refl;
+  seen = λ _. inl refl;
+}
+
+restarts : Restarts Settled
+restarts s value d after it left =
+    starts s value after (it.points _ (left selector)) (read-held d.may after s 0 value left it.holds)
+
+pub atomic : Atomic
+atomic = record { Settled = Settled; starts = starts; finds = finds; commits = commits; restarts = restarts }

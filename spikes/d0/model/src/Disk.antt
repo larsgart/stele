@@ -1,0 +1,79 @@
+-- What we assume of a disk. This file is trusted: nothing proves that real disks behave so.
+--
+-- A file is a set of places, each holding a number. A crash keeps, at each place on its own, either what was last
+-- synced there or anything written there since. So unsynced writes may be lost, reordered, or torn at any place.
+-- We assume that one place never tears within itself, and that a write never damages another place.
+
+from Prim.Native.Nat use ℕ, suc, zero
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+-- The selector says which of the two slots is current. A slot's cells hold a value.
+pub data Place : Type 0 where
+  selector : Place
+  cell : (slot : Bool) (index : ℕ) → Place
+
+abbrev pub In : ℕ → List ℕ → Type 0
+In _ [] = ⊥
+In x (y ∷ rest) = (x ≡ y) ⊎ In x rest
+
+abbrev pub same_slot : Bool → Bool → Bool
+same_slot true true = true
+same_slot false false = true
+same_slot true false = false
+same_slot false true = false
+
+abbrev pub same_index : ℕ → ℕ → Bool
+same_index zero zero = true
+same_index zero (suc _) = false
+same_index (suc _) zero = false
+same_index (suc m) (suc n) = same_index m n
+
+abbrev pub both : Bool → Bool → Bool
+both true b = b
+both false _ = false
+
+abbrev pub same : Place → Place → Bool
+same selector selector = true
+same selector (cell _ _) = false
+same (cell _ _) selector = false
+same (cell s i) (cell t j) = both (same_slot s t) (same_index i j)
+
+abbrev pub pick {ℓ} : {A : Type ℓ} → Bool → A → A → A
+pick true a _ = a
+pick false _ b = b
+
+-- `view` is what a read gives now. `may` lists what a crash could leave. `stuck` lists what no later sync settles,
+-- since a sync once failed: Linux may drop those writes and still report the next sync as a success.
+pub record Disk : Type 0 where
+  pub view : Place → ℕ
+  pub may : Place → List ℕ
+  pub stuck : Place → List ℕ
+
+pub data Op : Type 0 where
+  put : Place → ℕ → Op
+  sync : Op
+  failed_sync : Op
+
+abbrev pub step : Op → Disk → Disk
+step (put at x) d = record {
+  view = λ p. pick (same p at) x (d.view p);
+  may = λ p. pick (same p at) (x ∷ d.may p) (d.may p);
+  stuck = d.stuck;
+}
+step sync d = record { view = d.view; may = λ p. d.view p ∷ d.stuck p; stuck = d.stuck }
+step failed_sync d = record { view = d.view; may = d.may; stuck = d.may }
+
+abbrev pub run : List Op → Disk → Disk
+run [] d = d
+run (op ∷ rest) d = run rest (step op d)
+
+-- A crash may leave `after`: each place picks for itself.
+abbrev pub Leaves : Disk → (after : Place → ℕ) → Type 0
+Leaves d after = (p : Place) → In (after p) (d.may p)
+
+-- The disk that the next start finds.
+abbrev pub restart : (Place → ℕ) → Disk
+restart after = record { view = after; may = λ p. after p ∷ []; stuck = λ _. [] }

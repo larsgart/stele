@@ -1,0 +1,29 @@
+-- How a value is replaced, and how it is found again. The Rattle program will be proved to do just this.
+
+from Prim.Native.Nat use ℕ, suc, zero
+from stele.Disk use Op, Place, cell, put, selector, sync
+from std.Bool use Bool, false, not, true
+from std.List use List, [], ◌∷◌
+
+abbrev pub flag : Bool → ℕ
+flag false = 0
+flag true = 1
+
+abbrev pub slot_of : ℕ → Bool
+slot_of zero = false
+slot_of (suc _) = true
+
+abbrev pub fill : (slot : Bool) (from : ℕ) → List ℕ → (next : List Op) → List Op
+fill _ _ [] next = next
+fill s i (x ∷ rest) next = put (cell s i) x ∷ fill s (suc i) rest next
+
+-- Fill the spare slot, sync, point the selector at it, and sync again. Only then is the value acknowledged.
+abbrev pub commit : (current : Bool) → List ℕ → List Op
+commit s value = fill (not s) 0 value (sync ∷ put selector (flag (not s)) ∷ sync ∷ [])
+
+abbrev pub read_slot : (Place → ℕ) → (slot : Bool) (from size : ℕ) → List ℕ
+read_slot _ _ _ zero = []
+read_slot w s i (suc n) = w (cell s i) ∷ read_slot w s (suc i) n
+
+abbrev pub recover : (size : ℕ) → (Place → ℕ) → List ℕ
+recover size w = read_slot w (slot_of (w selector)) 0 size
