@@ -96,6 +96,7 @@ fn explain(error: Error) -> String {
         Error::Io(error) => error.to_string(),
         Error::Corrupt(what) => format!("the file is damaged, or no store: {what}"),
         Error::TooLarge => "a key may have 512 bytes, and a value 1,024".to_string(),
+        Error::Full => "the file is full".to_string(),
         Error::Locked => "another program has the store open".to_string(),
         Error::Broken => "a commit failed. Open the store again".to_string(),
     }

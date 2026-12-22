@@ -64,18 +64,19 @@ fn main() -> Result<()> {
 |---|---|---|
 | `tree/` | **proved** | The B+tree in memory is a sorted map: get, put, remove and scan do to the entries what they should. |
 | `codec/` | **proved** | A page gives back the node that was written to it, and can't be taken for another. |
+| `engine/` | **proved** | A commit gives each changed node a free page of its own, and the tree has the same entries there. |
 | `commit/` | **proved** | Whenever a crash comes, also halfway through, the file is the old one or the new one, byte for byte. In the old one, only the pages being written may differ. |
-| `store/` | tested | It joins the three, and keeps track of free pages. |
+| `store/` | tested | It joins the four, and keeps the list of free pages. |
 | `cli/` | tested | The command line. |
 
-To trust the proofs, read the contracts in `tree/src`, `codec/src` and `commit/src`, and the definitions in their `specs/`. The
+To trust the proofs, read the contracts in `tree/src`, `codec/src`, `engine/src` and `commit/src`, and the definitions in their `specs/`. The
 checker reads `proofs/`.
 
 - **Assumed of a disk** (`commit/specs/Disk.antt`): what was synced stays, a byte never tears within itself, a write
   damages no other byte, and a read gives what was last written. No sync has failed since the machine started. That
   `FileDisk` behaves like this isn't proved.
-- **Not proved:** that `store/` calls the three as their contracts ask. Above all, that a commit only writes to pages which
-  the current tree doesn't use. Nor that anything ends or succeeds.
+- **Not proved:** that `store/` calls the four as their contracts ask. Above all, that no page on its list of free pages is
+  used by the current tree. Nor that anything ends or succeeds.
 - **Tested** by `check.sh`: 30,000 random histories against a plain map, on a simulated disk that cuts commits off, fails
   syncs, and keeps any mix of the unsynced bytes. Also the command line on real files, with the lock and killed loads.
   Crashes while the file is being made are not simulated.
@@ -84,7 +85,7 @@ checker reads `proofs/`.
 
 ## Next
 
-1. Prove the tracking of free pages, and so the whole store.
+1. Prove the store's own part: its list of free pages, and opening a file.
 2. Typed records, with secondary and unique indexes.
 3. Readers that see a snapshot, and benchmarks against LMDB and SQLite.
 

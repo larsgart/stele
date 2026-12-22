@@ -1,7 +1,6 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 pub mod Layout
-pub mod Unique
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.codec.crate.needs use
     decode-returns-goal, encode-push_children-requires-clause-small-goal,

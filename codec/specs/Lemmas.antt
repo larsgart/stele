@@ -1,0 +1,105 @@
+-- What a page parses to. Other crates use this.
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.codec.specs.Layout use
+    AreStored, Has, IsStored, IsWhole, child, children, entries, entry, number, page_of, parse,
+    parse_children, parse_entries, size, written
+from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
+from Rattle.tree.specs.Map use Key
+from Rattle.tree.specs.Tree use Children, Entries
+from Rattle.tree.types use
+    Branch, Leaf, Loaded, Stored, nodes-Child as Child, nodes-Node as Node, nodes-Node-Branch-pair-list-back as copy,
+    nodes-Node-Branch-pair-list as Kept, nodes-Node-Branch-pair-list-cons as kept_cons,
+    nodes-Node-Branch-pair-list-nil as kept_nil, nodes-Node-Branch-pair-make as kept_pair, nodes-Node-Branch-pair-list-view as children_in
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use List, [], drop, length, refl, take, ℕ, ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+ruleset default_tactic = (auto, append-nil, append_assoc)
+
+front : (a b : List ℕ) → take (length a) (a ++ b) ≡ a
+front [] _ = refl
+front (x ∷ a) b = ap (λ it. x ∷ it) (front a b)
+
+back : (a b : List ℕ) → drop (length a) (a ++ b) ≡ b
+back [] _ = refl
+back (_ ∷ a) b = back a b
+
+whole : (n : ℕ) → number (n % 256) (n / 256) ≡ n
+whole n = omega
+
+pub there-and-back : (count n : ℕ) → n < 256 ^ count → of_little_endian (little_endian count n) ≡ n
+there-and-back zero n small = omega
+there-and-back (suc count) n small =
+    let less : n / 256 < 256 ^ count = grind in
+    let more = there-and-back count (n / 256) less in
+    omega
+
+copied : (own : Kept) → copy (children_in own) ≡ own
+copied kept_nil = refl
+copied (kept_cons (kept_pair key child) rest) = ap (λ it. kept_cons (kept_pair key child) it) (copied rest)
+
+-- What `a` and its length give back of a list that starts with it.
+split : (a rest : List ℕ) (n : ℕ) → n ≡ length a → (take n (a ++ rest) ≡ a) × (drop n (a ++ rest) ≡ rest)
+split a rest n is =
+    (ap (λ it. take it (a ++ rest)) is ∙ front a rest, ap (λ it. drop it (a ++ rest)) is ∙ back a rest)
+
+first-entry :
+    (count : ℕ) (it : Key × Key) (rest : List ℕ)
+    → parse_entries (suc count) (entry it ++ rest) ≡ it ∷ parse_entries count rest
+first-entry count it rest =
+    let n = number (length it.0 % 256) (length it.0 / 256) in
+    let m = number (length it.1 % 256) (length it.1 / 256) in
+    let head = λ (tail : List ℕ). size (length it.0) ++ (size (length it.1) ++ tail) in
+    let key = split it.0 (it.1 ++ rest) n (whole (length it.0)) in
+    let value = split it.1 rest m (whole (length it.1)) in
+    let Item : List ℕ → List ℕ → List ℕ → Entries = λ k v tail. (k, v) ∷ parse_entries count tail in
+    ap (λ tail. parse_entries (suc count) (head tail)) (append_assoc it.0 it.1 rest)
+    ∙ ap (λ k. Item k (take m (drop n (it.0 ++ (it.1 ++ rest)))) (drop m (drop n (it.0 ++ (it.1 ++ rest))))) key.0
+    ∙ ap (λ tail. Item it.0 (take m tail) (drop m tail)) key.1
+    ∙ ap (λ v. Item it.0 v (drop m (it.1 ++ rest))) value.0
+    ∙ ap (Item it.0 it.1) value.1
+
+all-entries : (own : Entries) (rest : List ℕ) → parse_entries (length own) (entries own ++ rest) ≡ own
+all-entries [] _ = refl
+all-entries (it ∷ own) rest =
+    ap (parse_entries (suc (length own))) (append_assoc (entry it) (entries own) rest)
+    ∙ first-entry (length own) it (entries own ++ rest) ∙ ap (λ more. it ∷ more) (all-entries own rest)
+
+first-child :
+    (count : ℕ) (it : Key × Child) (rest : List ℕ) → IsStored it.1
+    → parse_children (suc count) (child it ++ rest) ≡ it ∷ parse_children count rest
+first-child count (own, Loaded _) rest never = absurd never
+first-child count (own, Stored page) rest small =
+    let n = number (length own % 256) (length own / 256) in
+    let bytes = little_endian 8 page in
+    let key = split own (bytes ++ rest) n (whole (length own)) in
+    let digits = split bytes rest 8 refl in
+    let Item : List ℕ → List ℕ → List ℕ → Children =
+      λ k b tail. (k, Stored (of_little_endian b)) ∷ parse_children count tail in
+    ap (λ tail. parse_children (suc count) (size (length own) ++ tail)) (append_assoc own bytes rest)
+    ∙ ap (λ k. Item k (take 8 (drop n (own ++ (bytes ++ rest)))) (drop 8 (drop n (own ++ (bytes ++ rest))))) key.0
+    ∙ ap (λ tail. Item own (take 8 tail) (drop 8 tail)) key.1
+    ∙ ap (λ b. Item own b (drop 8 (bytes ++ rest))) digits.0
+    ∙ ap (Item own bytes) digits.1
+    ∙ ap (λ p. (own, Stored p) ∷ parse_children count rest) (there-and-back 8 page small)
+
+all-children :
+    (own : Children) (rest : List ℕ) → AreStored own → parse_children (length own) (children own ++ rest) ≡ own
+all-children [] _ _ = refl
+all-children (it ∷ own) rest (first, more) =
+    ap (parse_children (suc (length own))) (append_assoc (child it) (children own) rest)
+    ∙ first-child (length own) it (children own ++ rest) first ∙ ap (λ after. it ∷ after) (all-children own rest more)
+
+pub parsed : (page : List ℕ) (node : Node) → Has page node → parse page ≡ node
+parsed page (Leaf own) (_, rest, is) =
+    ap parse is ∙ ap (λ n. Leaf (parse_entries n (entries own ++ rest))) (whole (length own))
+    ∙ ap Leaf (all-entries own rest)
+parsed page (Branch own) (stored, rest, is) =
+    let its = children_in own in
+    ap parse is ∙ ap (λ n. Branch (copy (parse_children n (children its ++ rest)))) (whole (length its))
+    ∙ ap (λ it. Branch (copy it)) (all-children its rest stored) ∙ ap Branch (copied own)
+
+pub one-node : (page : List ℕ) (node other : Node) → Has page node → Has page other → node ≡ other
+one-node page node other this that = sym (parsed page node this) ∙ parsed page other that

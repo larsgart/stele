@@ -1,0 +1,177 @@
+-- A tree in another file, or with other pages, that holds the same entries.
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.tree.specs.Map use Above, Key, Sorted, StartsEmpty, less
+from Rattle.tree.specs.Pages use sum
+from Rattle.tree.types use
+    Branch, Leaf, Loaded, Stored, nodes-Child as Child, nodes-Node as Node, nodes-Node-Branch-pair-list-view as children_in
+from Rattle.tree.specs.Tree use
+    AreKids, Before, BeforeNext, Children, Divided, Each, Entries, File, From, IsBranch, IsRoot, IsSound, ShortKeys, child_sizes,
+    entries_of, gather, inside, node_of, own_page, root_entries, root_uses, total, under, uses
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set, take-append-drop, length-append,
+    take-set_of_le, drop-set_of_lt
+from std.List use append-nil, append_assoc, map
+from std.Path use ap, subst, sym, ◌∙◌
+ruleset default_tactic = (auto, append-nil, append_assoc)
+
+-- The two have the same keys, and each of the new children is sound and has the entries of the old one.
+abbrev pub Twins : File → File → ℕ → Children → Children → Type 0
+Twins _ _ _ [] [] = ⊤
+Twins file now height (old ∷ olds) (new ∷ news) =
+    (new.0 ≡ old.0) × (inside now height new.1 ≡ inside file height old.1) × IsSound now height (node_of now new.1)
+    × Twins file now height olds news
+Twins _ _ _ _ _ = ⊥
+
+pub twins-gather :
+    (file now : File) (height : ℕ) (olds news : Children) → Twins file now height olds news
+    → gather (inside now height) news ≡ gather (inside file height) olds
+twins-gather _ _ _ [] [] _ = refl
+twins-gather _ _ _ [] (_ ∷ _) never = absurd never
+twins-gather _ _ _ (_ ∷ _) [] never = absurd never
+twins-gather file now height (old ∷ olds) (new ∷ news) (_, same, _, more) =
+    ap (λ it. it ++ gather (inside now height) news) same
+    ∙ ap (λ it. inside file height old.1 ++ it) (twins-gather file now height olds news more)
+
+pub twins-sizes :
+    (file now : File) (height : ℕ) (olds news : Children) → Twins file now height olds news
+    → child_sizes news ≡ child_sizes olds
+twins-sizes _ _ _ [] [] _ = refl
+twins-sizes _ _ _ [] (_ ∷ _) never = absurd never
+twins-sizes _ _ _ (_ ∷ _) [] never = absurd never
+twins-sizes file now height (old ∷ olds) (new ∷ news) (key, _, _, more) =
+    ap (λ it. (10 + length it) ∷ child_sizes news) key
+    ∙ ap (λ it. (10 + length old.0) ∷ it) (twins-sizes file now height olds news more)
+
+twins-divided :
+    (file now : File) (height : ℕ) (olds news : Children) → Twins file now height olds news
+    → Divided (inside file height) olds → Divided (inside now height) news
+twins-divided _ _ _ [] [] _ _ = tt
+twins-divided _ _ _ [] (_ ∷ _) never _ = absurd never
+twins-divided _ _ _ (_ ∷ _) [] never _ = absurd never
+twins-divided file now height (old ∷ olds) (new ∷ news) (key, same, _, more) (from, before, divided) =
+    (subst (λ it. From it (inside now height new.1)) (sym key) (subst (From old.0) (sym same) from),
+      next olds news more before, twins-divided file now height olds news more divided)
+  where
+    next :
+        (olds news : Children) → Twins file now height olds news → BeforeNext (inside file height old.1) olds
+        → BeforeNext (inside now height new.1) news
+    next [] [] _ _ = tt
+    next [] (_ ∷ _) never _ = absurd never
+    next (_ ∷ _) [] never _ = absurd never
+    next (one ∷ _) (other ∷ _) (key, _, _, _) before =
+        subst (Before (inside now height new.1)) (sym key) (subst (λ it. Before it one.0) (sym same) before)
+
+twins-each :
+    (file now : File) (height : ℕ) (olds news : Children) → Twins file now height olds news
+    → Each (λ child. IsSound now height (node_of now child)) news
+twins-each _ _ _ [] [] _ = tt
+twins-each _ _ _ [] (_ ∷ _) never = absurd never
+twins-each _ _ _ (_ ∷ _) [] never = absurd never
+twins-each file now height (_ ∷ olds) (_ ∷ news) (_, _, sound, more) = (sound, twins-each file now height olds news more)
+
+twins-above :
+    (file now : File) (height : ℕ) (key : Key) (olds news : Children) → Twins file now height olds news
+    → Above key olds → Above key news
+twins-above _ _ _ _ [] [] _ _ = tt
+twins-above _ _ _ _ [] (_ ∷ _) never _ = absurd never
+twins-above _ _ _ _ (_ ∷ _) [] never _ = absurd never
+twins-above file now height key (_ ∷ olds) (_ ∷ news) (same, _, _, more) (first, rest) =
+    (subst (λ it. less key it ≡ true) (sym same) first, twins-above file now height key olds news more rest)
+
+twins-sorted :
+    (file now : File) (height : ℕ) (olds news : Children) → Twins file now height olds news → Sorted olds → Sorted news
+twins-sorted _ _ _ [] [] _ _ = tt
+twins-sorted _ _ _ [] (_ ∷ _) never _ = absurd never
+twins-sorted _ _ _ (_ ∷ _) [] never _ = absurd never
+twins-sorted file now height (old ∷ olds) (_ ∷ news) (same, _, _, more) (first, rest) =
+    (subst (λ it. Above it news) (sym same) (twins-above file now height old.0 olds news more first),
+      twins-sorted file now height olds news more rest)
+
+pub twins-kids :
+    (file now : File) (height : ℕ) (olds news : Children) → Twins file now height olds news → AreKids file height olds
+    → AreKids now height news
+twins-kids file now height olds news twins kids = record {
+  first = starts olds news twins kids.first;
+  sorted = twins-sorted file now height olds news twins kids.sorted;
+  short = short olds news twins kids.short;
+  divided = twins-divided file now height olds news twins kids.divided;
+  each = twins-each file now height olds news twins;
+}
+  where
+    starts : (olds news : Children) → Twins file now height olds news → StartsEmpty olds → StartsEmpty news
+    starts [] _ _ never = absurd never
+    starts (_ ∷ _) [] never _ = absurd never
+    starts (_ ∷ _) (_ ∷ _) (key, _, _, _) empty = key ∙ empty
+
+    short : (olds news : Children) → Twins file now height olds news → ShortKeys olds → ShortKeys news
+    short [] [] _ _ = tt
+    short [] (_ ∷ _) never _ = absurd never
+    short (_ ∷ _) [] never _ = absurd never
+    short (_ ∷ olds) (_ ∷ news) (key, _, _, more) (small, rest) =
+        (subst (λ it. length it ≤ 512) (sym key) small, short olds news more rest)
+
+-- ---- A tree depends only on the pages that it uses
+
+-- The files have the same node in each page that is counted here.
+abbrev pub Agree : File → File → (ℕ → ℕ) → Type 0
+Agree file now count = (p : ℕ) → 1 ≤ count p → now p ≡ file p
+
+pub hit-itself : (page : ℕ) → own_page (Stored page) page ≡ 1
+hit-itself page = grind
+
+-- The node is as it was, and so is what it uses.
+pub record Same (file now : File) (height : ℕ) (node : Node) : Type 0 where
+  pub sound : IsSound now height node
+  pub entries : entries_of now height node ≡ entries_of file height node
+  pub pages : (p : ℕ) → under now height node p ≡ under file height node p
+
+pub same-child :
+    (file now : File) (height : ℕ) (child : Child) → Agree file now (uses file height child)
+    → node_of now child ≡ node_of file child
+same-child file now height (Loaded _) _ = refl
+same-child file now height (Stored page) agree =
+    let itself = hit-itself page in
+    agree page (omega only (itself))
+
+pub same-kids :
+    (file now : File) (height : ℕ)
+    → ((node : Node) → IsSound file height node → Agree file now (under file height node) → Same file now height node)
+    → (own : Children) → Each (λ child. IsSound file height (node_of file child)) own
+    → Agree file now (λ p. total (λ child. uses file height child p) own)
+    → Twins file now height own own
+      × ((p : ℕ) → total (λ child. uses now height child p) own ≡ total (λ child. uses file height child p) own)
+same-kids _ _ _ _ [] _ _ = (tt, λ _. refl)
+same-kids file now height below (child ∷ rest) (sound, more) agree =
+    let one : Agree file now (uses file height child.1) = λ p some. agree p (omega only (some)) in
+    let others : Agree file now (λ p. total (λ child. uses file height child p) rest) =
+      λ p some. agree p (omega only (some)) in
+    let is = same-child file now height child.1 one in
+    let same = below (node_of file child.1) sound (λ p some. one p (omega only (some))) in
+    let (twins, counts) = same-kids file now height below rest more others in
+    ((refl, ap (entries_of now height) is ∙ same.entries, subst (IsSound now height) (sym is) same.sound, twins),
+      λ p.
+        let level = ap (λ it. under now height it p) is in
+        let there = same.pages p in
+        let after = counts p in
+        omega only (level, there, after))
+
+pub same-node :
+    (file now : File) (height : ℕ) (node : Node) → IsSound file height node → Agree file now (under file height node)
+    → Same file now height node
+same-node _ _ zero (Leaf _) sound _ = record { sound = sound; entries = refl; pages = λ _. refl }
+same-node _ _ zero (Branch _) never _ = absurd never
+same-node _ _ (suc _) (Leaf _) never _ = absurd never
+same-node file now (suc height) (Branch children) (kids, small) agree =
+    let own = children_in children in
+    let (twins, counts) = same-kids file now height (λ node. same-node file now height node) own kids.each agree in
+    record {
+      sound = (twins-kids file now height own own twins kids, small);
+      entries = twins-gather file now height own own twins;
+      pages = counts;
+    }

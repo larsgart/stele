@@ -2,12 +2,13 @@
 
 from Rattle.tree.specs.Tree use Children, Entries, child_sizes, entry_sizes
 from Rattle.tree.specs.Map use Key
-from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
 from Rattle.tree.specs.Pages use sum
 from Rattle.tree.types use
-    Branch, Leaf, Loaded, Stored, nodes-Child as Child, nodes-Node as Node, nodes-Node-Branch-pair-list-view as children_in
+    Branch, Leaf, Loaded, Stored, nodes-Child as Child, nodes-Node as Node, nodes-Node-Branch-pair-list-back as copy,
+    nodes-Node-Branch-pair-list-view as children_in
 from Prim.Native.Nat use suc, zero
-from RattleGenerated.Prelude use List, [], length, ℕ, ⊤, ◌≤◌, ◌%◌, ◌++◌, ◌/◌, ◌∷◌, ◌≡◌, ◌<◌, ◌^◌
+from RattleGenerated.Prelude use List, [], cond, drop, eqb, length, take, ◌*◌, ◌+◌, ℕ, ⊤, ◌≤◌, ◌%◌, ◌++◌, ◌/◌, ◌∷◌, ◌≡◌, ◌<◌, ◌^◌
 
 -- In 2 bytes. The second takes all that is left, so no two sizes look alike, also if one is too large.
 abbrev pub size : ℕ → List ℕ
@@ -52,6 +53,31 @@ abbrev pub IsSmall : Node → Type 0
 IsSmall (Leaf own) = sum (entry_sizes own) ≤ 4093
 IsSmall (Branch own) = sum (child_sizes (children_in own)) ≤ 4093
 
--- The page has this node, and then anything. `proofs/Unique.antt`: it has no other.
+-- The page has this node, and then anything. `Lemmas.one-node`: it has no other.
 abbrev pub Has : List ℕ → Node → Type 0
 Has page node = IsWhole node × (rest : List ℕ) × (page ≡ written node ++ rest)
+
+-- ---- Which node a page holds, as a function. `Lemmas.parsed`: it gives back what was written.
+
+abbrev pub number : ℕ → ℕ → ℕ
+number low high = low + 256 * high
+
+abbrev pub parse_entries : ℕ → List ℕ → Entries
+parse_entries zero _ = []
+parse_entries (suc count) (a ∷ b ∷ c ∷ d ∷ rest) =
+    (take (number a b) rest, take (number c d) (drop (number a b) rest))
+    ∷ parse_entries count (drop (number c d) (drop (number a b) rest))
+parse_entries (suc _) _ = []
+
+abbrev pub parse_children : ℕ → List ℕ → Children
+parse_children zero _ = []
+parse_children (suc count) (a ∷ b ∷ rest) =
+    (take (number a b) rest, Stored (of_little_endian (take 8 (drop (number a b) rest))))
+    ∷ parse_children count (drop 8 (drop (number a b) rest))
+parse_children (suc _) _ = []
+
+-- An empty leaf if it holds none. No sound tree has one.
+abbrev pub parse : List ℕ → Node
+parse (kind ∷ a ∷ b ∷ rest) =
+    cond (eqb kind 1) (Leaf (parse_entries (number a b) rest)) (Branch (copy (parse_children (number a b) rest)))
+parse _ = Leaf []

@@ -1,0 +1,88 @@
+//! Gives the nodes that a transaction has changed their pages.
+//!
+//! `specs/Place.antt` says what that keeps: in a file with these pages, the tree has the same entries. Each page is one
+//! that the current tree doesn't use, and is written once.
+#![targets("x86_64-linux")]
+
+use tree::{Child, Node};
+
+/// No page may have this number or a later one, so that no offset overflows.
+const LIMIT: u64 = 1 << 50;
+
+/// Which pages the next commit may write, and what it writes there.
+#[derive(Drop)]
+pub struct Placer {
+    /// Pages that the current tree doesn't use. All that come after the file's last are free too.
+    pub free: Vec<u64>,
+    /// How many pages the file has.
+    pub pages: u64,
+    pub written: Vec<(usize, Vec<u8>)>,
+}
+
+/// Finds a page for a node, unless the file is full.
+fn find_page(placer: &mut Placer) -> Option<u64>
+    ensures same { placer.new.written ≡ placer.old.written }
+    ensures finds {
+        (page : _) → result ≡ Some page
+        → (page < 2 ^ 50)
+          × ((p : ℕ) → specs.place.avail placer.new p + specs.place.hit page p ≡ specs.place.avail placer.old p)
+    }
+{
+    if let Some(page) = placer.free.pop() {
+        return if page < LIMIT { Some(page) } else { None };
+    }
+    let page = placer.pages;
+    if page >= LIMIT {
+        return None;
+    }
+    placer.pages = page + 1;
+    Some(page)
+}
+
+/// Gives each node that has changed a page that the current tree doesn't use, and adds what to write there. Returns
+/// `None` if the file is full.
+pub fn lay_out(child: Child, placer: &mut Placer) -> Option<Child>
+    ghost file: { specs.tree.File }
+    ghost height: { ℕ }
+    requires sound { specs.tree.IsSound file height (specs.tree.node_of file child) }
+    requires fair { specs.place.IsFair placer.old }
+    ensures { (new : _) → result ≡ Some new → specs.place.Placed file height child new placer.old placer.new }
+{
+    let node = match child {
+        Child::Stored(page) => return Some(Child::Stored(page)),
+        Child::Loaded(node) => *node,
+    };
+    let node = lay_out_under(node, placer)?;
+    let page = find_page(placer)?;
+    placer.written.push((page as usize, codec::encode(&node)));
+    Some(Child::Stored(page))
+}
+
+fn lay_out_under(node: Node, placer: &mut Placer) -> Option<Node>
+    ghost file: { specs.tree.File }
+    ghost height: { ℕ }
+    requires sound { specs.tree.IsSound file height node }
+    requires fair { specs.place.IsFair placer.old }
+    ensures { (new : _) → result ≡ Some new → specs.place.PlacedUnder file height node new placer.old placer.new }
+{
+    match node {
+        Node::Leaf(entries) => Some(Node::Leaf(entries)),
+        Node::Branch(children) => Some(Node::Branch(lay_out_all(children, placer)?)),
+    }
+}
+
+fn lay_out_all(children: Vec<(Vec<u8>, Child)>, placer: &mut Placer) -> Option<Vec<(Vec<u8>, Child)>>
+    ghost file: { specs.tree.File }
+    ghost height: { ℕ }
+    requires sound {
+        specs.tree.Each (λ child. specs.tree.IsSound file height (specs.tree.node_of file child)) children
+    }
+    requires fair { specs.place.IsFair placer.old }
+    ensures { (new : _) → result ≡ Some new → specs.place.AllPlaced file height children new placer.old placer.new }
+{
+    let mut new = Vec::new();
+    for (key, child) in children {
+        new.push((key, lay_out(child, placer)?));
+    }
+    Some(new)
+}

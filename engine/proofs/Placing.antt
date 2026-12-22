@@ -1,0 +1,273 @@
+-- What placing one node does to the pages, and to a branch's children.
+
+from Rattle.codec.specs.Layout use AreStored, Has, IsSmall, IsStored, IsWhole, parse
+from Rattle.codec.specs.Lemmas use parsed
+from Rattle.commit.specs.Layout use AreFit
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_at
+from Rattle.engine.crate.proofs.Heights use pred
+from Rattle.engine.specs.Place use
+    AllPlaced, AreTwins, HasPages, IsFair, IsTwin, Moved, Placed, PlacedUnder, avail, count, count_written, hit
+from Rattle.engine.specs.Twins use
+    Agree, Same, Twins, same-child, same-node, twins-gather, twins-kids
+from Rattle.engine.types use Placer
+from Rattle.tree.specs.Map use Key
+from Rattle.tree.specs.Pages use sum
+from Rattle.tree.specs.Tree use
+    Children, Each, Entries, File, IsSound, child_sizes, entries_of, inside, node_of, total, under, uses
+from Rattle.tree.types use
+    Branch, Leaf, Loaded, Stored, nodes-Child as Child, nodes-Node as Node, nodes-Node-Branch-pair-list-back as copy,
+    nodes-Node-Branch-pair-list-view as children_in
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set, take-append-drop, length-append,
+    take-set_of_le, drop-set_of_lt
+from std.List use append-nil, append_assoc, map
+from std.Path use ap, subst, sym, ◌∙◌
+
+ruleset default_tactic = (auto, append-nil, append_assoc)
+
+abbrev pub Written : Type 0
+Written = List (ℕ × List ℕ)
+
+count-append : (a b : List ℕ) (p : ℕ) → count (a ++ b) p ≡ count a p + count b p
+count-append [] b p = omega
+count-append (page ∷ a) b p = let more = count-append a b p in omega only (more)
+
+drop-end : (list : List ℕ) (n : ℕ) → length list ≤ n → drop n list ≡ []
+drop-end [] zero _ = refl
+drop-end [] (suc _) _ = refl
+drop-end (_ ∷ _) zero short = absurd (omega only (short))
+drop-end (_ ∷ rest) (suc n) short = drop-end rest n (omega only (short))
+
+pub popped :
+    (free : List ℕ) (page p : ℕ) → get_elem? free (length free - 1) ≡ Some page
+    → count (take (length free - 1) free) p + hit page p ≡ count free p
+popped free page p is =
+    let at = length free - 1 in
+    let none : drop (suc at) free ≡ [] = drop-end free (suc at) omega in
+    let tail = drop_at free at is ∙ ap (λ it. page ∷ it) none in
+    let whole = ap (λ it. count it p) (sym (take-append-drop at free) ∙ ap (λ it. take at free ++ it) tail) in
+    let parts = count-append (take at free) (page ∷ []) p in
+    omega only (whole, parts)
+
+written-append : (a b : Written) (p : ℕ) → count_written (a ++ b) p ≡ count_written a p + count_written b p
+written-append [] b p = omega
+written-append (page ∷ a) b p = let more = written-append a b p in omega only (more)
+
+fit-append : (a b : Written) → AreFit a → AreFit b → AreFit (a ++ b)
+fit-append [] _ _ more = more
+fit-append (_ ∷ a) b (low, high, full, rest) more = (low, high, full, fit-append a b rest more)
+
+has-first : (now : File) (a b : Written) → HasPages now (a ++ b) → HasPages now a
+has-first _ [] _ _ = tt
+has-first now (_ ∷ a) b (one, rest) = (one, has-first now a b rest)
+
+has-last : (now : File) (a b : Written) → HasPages now (a ++ b) → HasPages now b
+has-last _ [] _ has = has
+has-last now (_ ∷ a) b (_, rest) = has-last now a b rest
+
+pub unmoved : (placer : Placer) → IsFair placer → Moved placer placer
+unmoved _ fair = record { fair = fair; keeps = λ _ it. it; counts = λ _. refl }
+
+moved-twice : (one two three : Placer) → Moved one two → Moved two three → Moved one three
+moved-twice one two three first second = record {
+  fair = second.fair;
+  keeps = λ now it. first.keeps now (second.keeps now it);
+  counts = λ p. second.counts p ∙ first.counts p;
+}
+
+-- `after` has the page that was found, and these bytes for it.
+pub record Wrote (before after : Placer) (page : ℕ) (bytes : List ℕ) : Type 0 where
+  pub small : page < 2 ^ 50
+  pub full : length bytes ≡ 4096
+  pub written : after.written ≡ before.written ++ (page, bytes) ∷ []
+  pub found : (p : ℕ) → avail after p + hit page p ≡ avail before p
+
+hit-itself : (page : ℕ) → hit page page ≡ 1
+hit-itself page = grind
+
+moved-writing :
+    (before after : Placer) (page : ℕ) (bytes : List ℕ) → IsFair before → Wrote before after page bytes
+    → Moved before after
+moved-writing before after page bytes fair wrote =
+    let there : 1 ≤ avail before page =
+      let itself = hit-itself page in let found = wrote.found page in omega only (itself, found) in
+    record {
+      fair = record {
+        nodes = λ p some. fair.nodes p (let found = wrote.found p in omega only (some, found));
+        fit = subst AreFit (sym wrote.written)
+          (fit-append before.written ((page, bytes) ∷ []) fair.fit (fair.nodes page there, wrote.small, wrote.full, tt));
+      };
+      keeps = λ now has. has-first now before.written ((page, bytes) ∷ []) (subst (HasPages now) wrote.written has);
+      counts = λ p.
+        let all = ap (λ it. count_written it p) wrote.written in
+        let parts = written-append before.written ((page, bytes) ∷ []) p in
+        let found = wrote.found p in
+        omega only (all, parts, found);
+    }
+
+-- A child that is in the file stays there.
+pub placed-stored :
+    (file : File) (height page : ℕ) (placer : Placer) → page < 2 ^ 64 → IsFair placer
+    → IsSound file height (node_of file (Stored page)) → Placed file height (Stored page) (Stored page) placer placer
+placed-stored file height page placer small fair sound = record {
+  moved = unmoved placer fair;
+  stored = small;
+  twin = λ now agree _.
+    let is = same-child file now height (Stored page) agree in
+    let same = same-node file now height (file page) sound (λ p some. agree p (omega only (some))) in
+    record {
+      sound = subst (IsSound now height) (sym is) same.sound;
+      entries = ap (entries_of now height) is ∙ same.entries;
+      pages = λ p.
+        let level = ap (λ it. under now height it p) is in
+        let there = same.pages p in
+        omega only (level, there);
+    };
+}
+
+-- One that has changed goes to a page of its own, after what is under it.
+pub placed-node :
+    (file : File) (height page : ℕ) (old new : Node) (bytes : List ℕ) (before middle after : Placer)
+    → PlacedUnder file height old new before middle → Wrote middle after page bytes → Has bytes new
+    → Placed file height (Loaded old) (Stored page) before after
+placed-node file height page old new bytes before middle after below wrote has =
+    let writing = moved-writing middle after page bytes below.moved.fair wrote in
+    record {
+      moved = moved-twice before middle after below.moved writing;
+      stored = let small = wrote.small in omega only (small);
+      twin = λ now agree pages.
+        let last = has-last now middle.written ((page, bytes) ∷ []) (subst (HasPages now) wrote.written pages) in
+        let is : now page ≡ new = last.0 ∙ parsed bytes new has in
+        let (sound, entries, uses) = below.twin now (λ p some. agree p (omega only (some))) (writing.keeps now pages) in
+        record {
+          sound = subst (IsSound now height) (sym is) sound;
+          entries = ap (entries_of now height) is ∙ entries;
+          pages = λ p.
+            let level = ap (λ it. under now height it p) is in
+            let there = uses p in
+            let found = wrote.found p in
+            omega only (level, there, found);
+        };
+    }
+
+pub placed-leaf :
+    (file : File) (height : ℕ) (entries : Entries) (placer : Placer) → IsFair placer → IsSound file height (Leaf entries)
+    → PlacedUnder file height (Leaf entries) (Leaf entries) placer placer
+placed-leaf file zero entries placer fair sound = record {
+  moved = unmoved placer fair;
+  whole = tt;
+  small = sound.1;
+  twin = λ _ _ _. (sound, refl, λ _. refl);
+}
+placed-leaf _ (suc _) _ _ _ never = absurd never
+
+in-copy : (children : Children) → children_in (copy children) ≡ children
+in-copy [] = refl
+in-copy (child ∷ rest) = ap (λ it. child ∷ it) (in-copy rest)
+
+pub kids-sound :
+    (file : File) (height : ℕ) (children : Children) → IsSound file height (Branch (copy children))
+    → Each (λ child. IsSound file (pred height) (node_of file child)) children
+kids-sound _ zero _ never = absurd never
+kids-sound file (suc height) children (kids, _) =
+    subst (Each (λ child. IsSound file height (node_of file child))) (in-copy children) kids.each
+
+pub placed-branch :
+    (file : File) (height : ℕ) (olds news : Children) (before after : Placer)
+    → IsSound file height (Branch (copy olds)) → AllPlaced file (pred height) olds news before after
+    → PlacedUnder file height (Branch (copy olds)) (Branch (copy news)) before after
+placed-branch _ zero _ _ _ _ never _ = absurd never
+placed-branch file (suc height) olds news before after (kids, small) placed =
+    let was = in-copy olds in
+    let is = in-copy news in
+    let fits : sum (child_sizes (children_in (copy news))) ≤ 4093 =
+      subst (λ it. sum it ≤ 4093) (sym (ap child_sizes is ∙ placed.sizes ∙ sym (ap child_sizes was))) small in
+    record {
+      moved = placed.moved;
+      whole = subst AreStored (sym is) placed.stored;
+      small = fits;
+      twin = λ now agree pages.
+        let old_count = λ (p : ℕ) (it : Children). total (λ child. uses file height child p) it in
+        let all = placed.twins now (λ p some. agree p (subst (λ it. 1 ≤ old_count p it) (sym was) some)) pages in
+        let twins : Twins file now height (children_in (copy olds)) (children_in (copy news)) =
+          subst (λ it. Twins file now height it (children_in (copy news))) (sym was)
+            (subst (Twins file now height olds) (sym is) all.twins) in
+        ((twins-kids file now height (children_in (copy olds)) (children_in (copy news)) twins kids, fits),
+          twins-gather file now height (children_in (copy olds)) (children_in (copy news)) twins,
+          λ p.
+            let new_total = ap (λ it. total (λ child. uses now height child p) it) is in
+            let old_total = ap (old_count p) was in
+            let there = all.pages p in
+            omega only (new_total, old_total, there));
+    }
+
+-- ---- One child after another
+
+pub none-placed : (file : File) (height : ℕ) (placer : Placer) → IsFair placer → AllPlaced file height [] [] placer placer
+none-placed _ _ placer fair = record {
+  moved = unmoved placer fair;
+  stored = tt;
+  sizes = refl;
+  twins = λ _ _ _. record { twins = tt; pages = λ _. refl };
+}
+
+total-append :
+    (many : Child → ℕ) (s t : Children) → total many (s ++ t) ≡ total many s + total many t
+total-append many [] t = omega
+total-append many (child ∷ rest) t = let more = total-append many rest t in omega only (more)
+
+sizes-append : (s t : Children) → child_sizes (s ++ t) ≡ child_sizes s ++ child_sizes t
+sizes-append [] _ = refl
+sizes-append (child ∷ rest) t = ap (λ it. (10 + length child.0) ∷ it) (sizes-append rest t)
+
+stored-append : (s t : Children) → AreStored s → AreStored t → AreStored (s ++ t)
+stored-append [] _ _ more = more
+stored-append (_ ∷ s) t (one, rest) more = (one, stored-append s t rest more)
+
+twins-append :
+    (file now : File) (height : ℕ) (olds news more others : Children) → Twins file now height olds news
+    → Twins file now height more others → Twins file now height (olds ++ more) (news ++ others)
+twins-append _ _ _ [] [] _ _ _ twins = twins
+twins-append _ _ _ [] (_ ∷ _) _ _ never _ = absurd never
+twins-append _ _ _ (_ ∷ _) [] _ _ never _ = absurd never
+twins-append file now height (_ ∷ olds) (_ ∷ news) more others (key, same, sound, rest) twins =
+    (key, same, sound, twins-append file now height olds news more others rest twins)
+
+pub each-last :
+    (Is : Child → Type 0) (done : Children) (child : Key × Child) (rest : Children) → Each Is (done ++ child ∷ rest)
+    → Is child.1
+each-last _ [] _ _ (is, _) = is
+each-last Is (_ ∷ done) child rest (_, more) = each-last Is done child rest more
+
+pub one-more :
+    (file : File) (height : ℕ) (olds news : Children) (key : Key) (old new : Child) (before middle after : Placer)
+    → AllPlaced file height olds news before middle → Placed file height old new middle after
+    → AllPlaced file height (olds ++ (key, old) ∷ []) (news ++ (key, new) ∷ []) before after
+one-more file height olds news key old new before middle after placed one = record {
+  moved = moved-twice before middle after placed.moved one.moved;
+  stored = stored-append news ((key, new) ∷ []) placed.stored (one.stored, tt);
+  sizes = sizes-append news ((key, new) ∷ []) ∙ ap (λ it. it ++ (10 + length key) ∷ []) placed.sizes
+    ∙ sym (sizes-append olds ((key, old) ∷ []));
+  twins = λ now agree pages.
+    let was = λ (p : ℕ). total-append (λ child. uses file height child p) olds ((key, old) ∷ []) in
+    let is = λ (p : ℕ). total-append (λ child. uses now height child p) news ((key, new) ∷ []) in
+    let all = placed.twins now (λ p some. agree p (let parts = was p in omega only (some, parts)))
+      (one.moved.keeps now pages) in
+    let last = one.twin now (λ p some. agree p (let parts = was p in omega only (some, parts))) pages in
+    record {
+      twins = twins-append file now height olds news ((key, old) ∷ []) ((key, new) ∷ []) all.twins
+        (refl, last.entries, last.sound, tt);
+      pages = λ p.
+        let old_parts = was p in
+        let new_parts = is p in
+        let rest = all.pages p in
+        let its = last.pages p in
+        omega only (old_parts, new_parts, rest, its);
+    };
+}

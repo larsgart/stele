@@ -1,6 +1,8 @@
 pub mod Layout
+pub mod Lemmas
 
 pub use Rattle.codec.specs.Layout as layout
+pub use Rattle.codec.specs.Lemmas as lemmas
 pub use Rattle.core.specs.Numbers.Bits as bits
 pub use Rattle.tree.specs.Pages as pages
 pub use Rattle.tree.specs.Tree as tree

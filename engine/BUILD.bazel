@@ -1,0 +1,13 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Proved: changed nodes go to free pages, and the tree keeps its entries there.
+rattle_library(
+    name = "engine",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//codec",
+        "//commit",
+        "//tree",
+        "@rattle//library/std",
+    ],
+)

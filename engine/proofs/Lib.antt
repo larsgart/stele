@@ -1,0 +1,186 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+pub mod Heights
+pub mod Placing
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.engine.crate.needs use
+    find_page-returns-in-Some-clause-finds-goal, lay_out-returns-in-Stored-goal, lay_out-returns-goal, lay_out-lay_out_under-node-requires-clause-sound-goal,
+    lay_out-encode-requires-clause-whole-goal, lay_out-encode-requires-clause-fits-goal,
+    lay_out_under-lay_out_all-requires-clause-sound-goal, lay_out_under-returns-goal,
+    lay_out_all-lay_out-requires-clause-sound-goal, lay_out_all-lay_out-requires-clause-fair-goal,
+    lay_out_all-loop-key-init-goal, lay_out_all-loop-key-preserved-goal, lay_out_all-returns-goal
+from Rattle.engine.crate.proofs.Heights use pred
+from Rattle.engine.crate.proofs.Placing use
+    Wrote, each-last, kids-sound, none-placed, one-more, placed-branch, placed-leaf, placed-node, placed-stored, popped
+from Rattle.engine.specs.Place use AllPlaced, Placed, PlacedUnder, avail, count, hit
+from Rattle.tree.specs.Tree use Children, Each, IsSound, node_of
+from Rattle.tree.specs.Map use Key
+from Rattle.tree.types use
+    Branch, Leaf, Loaded, Stored, nodes-Child as Child, nodes-Node as Node, nodes-Node-Branch-pair-list-back as copy
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set, take-append-drop, length-append,
+    take-set_of_le, drop-set_of_lt
+from std.List use append-nil, append_assoc, map
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+pub find_page-returns-in-Some-clause-finds {𝓁} : find_page-returns-in-Some-clause-finds-goal {𝓁}
+find_page-returns-in-Some-clause-finds known page is =
+    elim known.if-page-lt1125899906842624.branch [
+      | inl way ↦
+        let same : known.in-Some.field-0 ≡ page = grind only (way.value-is, is) in
+        let small = way.if-page-lt1125899906842624.is in
+        let last = sym known.pop.ensures.last ∙ known.in-Some.is in
+        (omega only (small, same), λ p.
+          let left = ap (λ it. avail it p) known.end-placer in
+          let rest = ap (λ it. count it p) known.pop.ensures.rest in
+          let whole = popped known.args.placer.old.free known.in-Some.field-0 p last in
+          let its = ap (λ it. hit it p) same in
+          omega only (left, rest, whole, its))
+      | inr way ↦ absurd (grind only (way.value-is, is))
+    ]
+
+pub lay_out-returns-in-Stored {𝓁} : lay_out-returns-in-Stored-goal {𝓁}
+lay_out-returns-in-Stored ghosts known new is =
+    let page = known.in-Stored.field-0 in
+    let file = ghosts.file in
+    let height = ghosts.height in
+    let before = known.args.placer.old in
+    let same : Stored page ≡ new = grind only (is) in
+    let there : Placed file height (Stored page) (Stored page) before before =
+      placed-stored file height page before omega known.requires.fair
+        (subst (λ it. IsSound file height (node_of file it)) known.in-Stored.is known.requires.sound) in
+    subst (λ it. Placed file height known.args.child new before it) (sym known.end-placer)
+      (subst (λ it. Placed file height known.args.child it before before) same
+        (subst (λ it. Placed file height it (Stored page) before before) (sym known.in-Stored.is) there))
+
+pub lay_out-lay_out_under-node-requires-clause-sound {𝓁} : lay_out-lay_out_under-node-requires-clause-sound-goal {𝓁}
+lay_out-lay_out_under-node-requires-clause-sound ghosts known =
+    subst (IsSound ghosts.file ghosts.height)
+      (ap (node_of ghosts.file) (known.in-Loaded.is ∙ sym (ap (λ it. Loaded it) known.deref_move-node.ensures.value)))
+      known.requires.sound
+
+pub lay_out-encode-requires-clause-whole {𝓁} : lay_out-encode-requires-clause-whole-goal {𝓁}
+lay_out-encode-requires-clause-whole ghosts known =
+    (known.lay_out_under-node.ensures.value known.in_ok-node.field-0 known.in_ok-node.is).whole
+
+pub lay_out-encode-requires-clause-fits {𝓁} : lay_out-encode-requires-clause-fits-goal {𝓁}
+lay_out-encode-requires-clause-fits ghosts known =
+    (known.lay_out_under-node.ensures.value known.in_ok-node.field-0 known.in_ok-node.is).small
+
+pub lay_out-returns {𝓁} : lay_out-returns-goal {𝓁}
+lay_out-returns ghosts known new is =
+    let file = ghosts.file in
+    let height = ghosts.height in
+    let before = known.args.placer.old in
+    let middle = known.borrow-lay_out_under.new in
+    let after = known.args.placer.new in
+    let node = known.in_ok-node.field-0 in
+    let page = known.in_ok-page.field-0 in
+    let bytes = known.encode.result in
+    let same : Stored page ≡ new = grind only (is) in
+    let was : Loaded known.deref_move-node.result ≡ known.args.child =
+      sym (known.in-Loaded.is ∙ sym (ap (λ it. Loaded it) known.deref_move-node.ensures.value)) in
+    let (small, counts) = known.find_page-page.ensures.finds page known.in_ok-page.is in
+    let wrote : Wrote middle after page bytes = record {
+      small = small;
+      full = known.encode.ensures.full;
+      written = ap (λ it. it.written) known.end-placer ∙ known.push.ensures.value
+        ∙ ap (λ it. it ++ (page, bytes) ∷ []) known.find_page-page.ensures.same;
+      found = λ p. let level = ap (λ it. avail it p) known.end-placer in let there = counts p in omega only (level, there);
+    } in
+    let there = placed-node file height page known.deref_move-node.result node bytes before middle after
+      (known.lay_out_under-node.ensures.value node known.in_ok-node.is) wrote known.encode.ensures.has in
+    subst (λ it. Placed file height known.args.child it before after) same
+      (subst (λ it. Placed file height it (Stored page) before after) was there)
+
+pub lay_out_under-lay_out_all-requires-clause-sound {𝓁} : lay_out_under-lay_out_all-requires-clause-sound-goal {𝓁}
+lay_out_under-lay_out_all-requires-clause-sound ghosts known =
+    kids-sound ghosts.file ghosts.height known.in-Branch.field-0
+      (subst (IsSound ghosts.file ghosts.height) known.in-Branch.is known.requires.sound)
+
+pub lay_out_under-returns {𝓁} : lay_out_under-returns-goal {𝓁}
+lay_out_under-returns ghosts known new is =
+    let file = ghosts.file in
+    let height = ghosts.height in
+    let before = known.args.placer.old in
+    elim known.match-node.branch [
+      | inl way ↦
+        let entries = way.in-Leaf.field-0 in
+        let same : Leaf entries ≡ new = grind only (way.value-is, is) in
+        let there = placed-leaf file height entries before known.requires.fair
+          (subst (IsSound file height) way.in-Leaf.is known.requires.sound) in
+        subst (λ it. PlacedUnder file height known.args.node new before it) (sym way.end-placer)
+          (subst (λ it. PlacedUnder file height known.args.node it before before) same
+            (subst (λ it. PlacedUnder file height it (Leaf entries) before before) (sym way.in-Leaf.is) there))
+      | inr way ↦
+        let children = way.in-Branch.field-0 in
+        let news = way.in_ok-lay_out_all.field-0 in
+        let same : Branch (copy news) ≡ new = grind only (way.value-is, is) in
+        let there = placed-branch file height children news before known.args.placer.new
+          (subst (IsSound file height) way.in-Branch.is known.requires.sound)
+          (way.lay_out_all.ensures.value news way.in_ok-lay_out_all.is) in
+        subst (λ it. PlacedUnder file height known.args.node it before known.args.placer.new) same
+          (subst (λ it. PlacedUnder file height it (Branch (copy news)) before known.args.placer.new) (sym way.in-Branch.is)
+            there)
+    ]
+
+pub lay_out_all-lay_out-requires-clause-sound {𝓁} : lay_out_all-lay_out-requires-clause-sound-goal {𝓁}
+lay_out_all-lay_out-requires-clause-sound ghosts known =
+    let Is = λ (child : Child). IsSound ghosts.file ghosts.height (node_of ghosts.file child) in
+    let next : known.loop-key.key-iterator ≡ known.in-Some.field-0 ∷ known.borrow-next.new =
+      grind only (known.next.ensures.value, known.in-Some.is) in
+    let all : known.args.children ≡ known.loop-key.invariant.0 ++ known.in-Some.field-0 ∷ known.borrow-next.new =
+      known.loop-key.invariant.1 ∙ ap (λ it. known.loop-key.invariant.0 ++ it) next in
+    each-last Is known.loop-key.invariant.0 known.in-Some.field-0 known.borrow-next.new
+      (subst (Each Is) all known.requires.sound)
+
+pub lay_out_all-lay_out-requires-clause-fair {𝓁} : lay_out_all-lay_out-requires-clause-fair-goal {𝓁}
+lay_out_all-lay_out-requires-clause-fair ghosts known = known.loop-key.invariant.2.moved.fair
+
+pub lay_out_all-loop-key-init {𝓁} : lay_out_all-loop-key-init-goal {𝓁}
+lay_out_all-loop-key-init ghosts known =
+    ([], sym known.into_iter.ensures.value,
+      subst (λ it. AllPlaced ghosts.file ghosts.height [] it known.args.placer.old known.args.placer.old)
+        (sym known.new-new.ensures.value)
+        (none-placed ghosts.file ghosts.height known.args.placer.old known.requires.fair))
+
+pub lay_out_all-loop-key-preserved {𝓁} : lay_out_all-loop-key-preserved-goal {𝓁}
+lay_out_all-loop-key-preserved ghosts known =
+    let file = ghosts.file in
+    let height = ghosts.height in
+    let done = known.loop-key.invariant.0 in
+    let (key, child) = known.in-Some.field-0 in
+    let next : known.loop-key.key-iterator ≡ known.in-Some.field-0 ∷ known.borrow-next.new =
+      grind only (known.next.ensures.value, known.in-Some.is) in
+    (done ++ known.in-Some.field-0 ∷ [],
+      known.loop-key.invariant.1 ∙ ap (λ it. done ++ it) next
+        ∙ sym (append_assoc done (known.in-Some.field-0 ∷ []) known.borrow-next.new),
+      subst (λ it. AllPlaced file height (done ++ known.in-Some.field-0 ∷ []) it known.args.placer.old known.borrow-lay_out.new)
+        (sym known.push.ensures.value)
+        (one-more file height done known.loop-key.new known.in-Some.field-0.0 known.in-Some.field-0.1
+          known.in_ok-lay_out.field-0 known.args.placer.old known.loop-key.placer known.borrow-lay_out.new
+          known.loop-key.invariant.2
+          (known.lay_out.ensures.value known.in_ok-lay_out.field-0 known.in_ok-lay_out.is)))
+
+pub lay_out_all-returns {𝓁} : lay_out_all-returns-goal {𝓁}
+lay_out_all-returns ghosts known new is =
+    let file = ghosts.file in
+    let height = ghosts.height in
+    let before = known.args.placer.old in
+    let done = known.loop-key.invariant.0 in
+    let same : known.loop-key.new ≡ new = grind only (is) in
+    let over : known.loop-key.key-iterator ≡ [] = grind only (known.next.ensures.value, known.in-None.is) in
+    let all : done ≡ known.args.children =
+      sym (known.loop-key.invariant.1 ∙ ap (λ it. done ++ it) over ∙ append-nil done) in
+    subst (λ it. AllPlaced file height known.args.children new before it) (sym known.end-placer)
+      (subst (λ it. AllPlaced file height known.args.children it before known.loop-key.placer) same
+        (subst (λ it. AllPlaced file height it known.loop-key.new before known.loop-key.placer) all
+          known.loop-key.invariant.2))

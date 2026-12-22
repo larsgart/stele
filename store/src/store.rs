@@ -6,6 +6,7 @@
 use crate::disk::FileDisk;
 use crate::{Error, Result};
 use commit::Disk;
+use engine::Placer;
 use tree::{nodes, removing, scanning};
 use tree::{Child, Node, PAGE, Pages};
 
@@ -32,8 +33,7 @@ pub struct Store<D: Disk<Error = Error>> {
     entries: u64,
     /// The tree now, unless it is empty.
     root: Option<Child>,
-    /// Pages that the committed tree doesn't use.
-    free: Vec<u64>,
+    placer: Placer,
     changed: bool,
     broken: bool,
 }
@@ -114,11 +114,11 @@ impl<D: Disk<Error = Error>> Store<D> {
             committed: tree,
             entries: tree.entries,
             root: tree.child(),
-            free: Vec::new(),
+            placer: Placer { free: Vec::new(), pages: tree.pages, written: Vec::new() },
             changed: false,
             broken: false,
         };
-        store.free = store.unused()?;
+        store.placer.free = store.unused()?;
         Ok(store)
     }
 
@@ -144,7 +144,7 @@ impl<D: Disk<Error = Error>> Store<D> {
 
     /// How many pages the file has, and how many of them are free.
     pub fn pages(&self) -> (u64, usize) {
-        (self.file.pages, self.free.len())
+        (self.file.pages, self.placer.free.len())
     }
 
     // ---- Reading, which sees the transaction's own changes
@@ -217,44 +217,25 @@ impl<D: Disk<Error = Error>> Store<D> {
             return Ok(());
         }
         self.broken = true;
-        let mut written = Vec::new();
         let root = match self.root.take() {
-            Some(child) => self.lay_out(child, &mut written),
+            Some(child) => match engine::lay_out(child, &mut self.placer) {
+                Some(Child::Stored(page)) => page,
+                _ => return Err(Error::Full),
+            },
             None => 0,
         };
-        let tree = Tree { root, pages: self.file.pages, entries: self.entries };
-        // Its contract also asks that the committed tree uses none of these pages. `free` sees to that, unproved.
-        self.selector = commit::commit(&mut self.file.disk, self.selector, &written, &describe(&tree))?;
+        let tree = Tree { root, pages: self.placer.pages, entries: self.entries };
+        // Its contract also asks that the committed tree uses none of these pages. `placer.free` sees to that, unproved.
+        self.selector = commit::commit(&mut self.file.disk, self.selector, &self.placer.written, &describe(&tree))?;
 
+        self.placer.written.clear();
+        self.file.pages = tree.pages;
         self.committed = tree;
         self.root = tree.child();
-        self.free.append(&mut self.file.replaced);
+        self.placer.free.append(&mut self.file.replaced);
         self.changed = false;
         self.broken = false;
         Ok(())
-    }
-
-    /// Gives each node that has changed a page that the committed tree doesn't use, and adds what to write there.
-    fn lay_out(&mut self, child: Child, written: &mut Vec<(usize, Vec<u8>)>) -> u64 {
-        let mut node = match child {
-            Child::Stored(page) => return page,
-            Child::Loaded(node) => *node,
-        };
-        if let Node::Branch(children) = &mut node {
-            for (_, child) in children.iter_mut() {
-                let own = std::mem::replace(child, Child::Stored(0));
-                *child = Child::Stored(self.lay_out(own, written));
-            }
-        }
-        let page = match self.free.pop() {
-            Some(page) => page,
-            None => {
-                self.file.pages += 1;
-                self.file.pages - 1
-            }
-        };
-        written.push((page as usize, codec::encode(&node)));
-        page
     }
 
     fn check(&self) -> Result<()> {
@@ -290,7 +271,7 @@ impl<D: Disk<Error = Error>> Store<D> {
             return Err(Error::Corrupt("a transaction is open"));
         }
         let mut unused = self.unused()?;
-        let mut free = self.free.clone();
+        let mut free = self.placer.free.clone();
         unused.sort();
         free.sort();
         if unused != free { Err(Error::Corrupt("the free pages are wrong")) } else { Ok(()) }

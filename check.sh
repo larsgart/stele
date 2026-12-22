@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 if [ -f env.sh ]; then source ./env.sh; fi
 ln -sfn "${RATTLE_HOME:?is not set: it has to be the folder of Rattle\'s source}" rattle
-bazel build //tree //codec //commit //store/torture //cli:stele
+bazel build //tree //codec //engine //commit //store/torture //cli:stele
 
 runs=()
 for part in 0 1 2 3 4 5; do

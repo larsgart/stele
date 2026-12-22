@@ -1,6 +1,6 @@
 load("@rattle//bazel:rules.bzl", "rattle_library")
 
-# Tested, not proved. The parts that are proved are in //tree, //codec and //commit.
+# Tested, not proved. The parts that are proved are in //tree, //codec, //engine and //commit.
 rattle_library(
     name = "store",
     proved = False,
@@ -8,6 +8,7 @@ rattle_library(
     deps = [
         "//codec",
         "//commit",
+        "//engine",
         "//tree",
         "@rattle//library/std",
     ],

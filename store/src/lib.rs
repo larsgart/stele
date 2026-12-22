@@ -19,6 +19,8 @@ pub enum Error {
     Corrupt(&'static str),
     /// A key may have 512 bytes, and a value 1,024.
     TooLarge,
+    /// The file has 2^50 pages. Open the store again: the transaction is undone.
+    Full,
     /// Another program has the file open, or this one has it open twice.
     Locked,
     /// A commit failed, so nobody knows what is on the disk. Open the store again, and if a sync failed, restart the

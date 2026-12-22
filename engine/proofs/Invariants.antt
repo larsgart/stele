@@ -1,0 +1,25 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.engine.crate.given use lay_out-given, lay_out_all-given, lay_out_under-given
+from Rattle.engine.crate.proofs.Heights use pred
+from Rattle.engine.specs.Place use AllPlaced
+from Rattle.tree.specs.Tree use Children
+from RattleGenerated.Prelude use ◌++◌, ◌≡◌
+
+abbrev pub lay_out {𝓁} : (ghosts : _) → lay_out-given {𝓁} ghosts
+lay_out ghosts = record { lay_out_under-node-ghosts = λ _. record { file = ghosts.file; height = ghosts.height } }
+
+-- A child is one level lower.
+abbrev pub lay_out_under {𝓁} : (ghosts : _) → lay_out_under-given {𝓁} ghosts
+lay_out_under ghosts = record {
+  lay_out_all-ghosts = λ _. record { file = ghosts.file; height = pred ghosts.height };
+}
+
+abbrev pub lay_out_all {𝓁} : (ghosts : _) → lay_out_all-given {𝓁, _} ghosts
+lay_out_all ghosts = record {
+  lay_out-ghosts = λ _. record { file = ghosts.file; height = ghosts.height };
+  loop-key = λ now.
+    (done : Children) × (now.args.children ≡ done ++ now.key-iterator)
+    × AllPlaced ghosts.file ghosts.height done now.new now.args.placer.old now.placer.old;
+}

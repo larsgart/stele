@@ -1,0 +1,79 @@
+-- Where a commit puts the nodes that have changed.
+
+from Rattle.codec.specs.Layout use AreStored, IsSmall, IsStored, IsWhole, parse
+from Rattle.commit.specs.Layout use AreFit
+from Rattle.engine.specs.Twins use Agree, Twins
+from Rattle.engine.types use Placer
+from Rattle.tree.specs.Tree use Children, File, IsSound, child_sizes, entries_of, hit as hits, inside, node_of, total, under, uses
+from Rattle.tree.types use nodes-Child as Child, nodes-Node as Node
+from RattleGenerated.Prelude use List, [], cond, leb, ℕ, ⊤, ◌+◌, ◌∷◌, ◌≡◌, ◌≤◌
+
+abbrev pub hit : ℕ → ℕ → ℕ
+hit page p = hits page p
+
+abbrev pub count : List ℕ → ℕ → ℕ
+count [] _ = 0
+count (page ∷ rest) p = hit page p + count rest p
+
+abbrev pub count_written : List (ℕ × List ℕ) → ℕ → ℕ
+count_written [] _ = 0
+count_written (page ∷ rest) p = hit page.0 p + count_written rest p
+
+-- How often this page may still be given out.
+abbrev pub avail : Placer → ℕ → ℕ
+avail placer p = count placer.free p + cond (leb placer.pages p) 1 0
+
+-- The file has these pages.
+abbrev pub HasPages : File → List (ℕ × List ℕ) → Type 0
+HasPages _ [] = ⊤
+HasPages now (page ∷ rest) = (now page.0 ≡ parse page.1) × HasPages now rest
+
+-- Pages 0, 1 and 2 aren't given out.
+pub record IsFair (placer : Placer) : Type 0 where
+  pub nodes : (p : ℕ) → 1 ≤ avail placer p → 3 ≤ p
+  pub fit : AreFit placer.written
+
+-- Every page that was given out was written, once.
+pub record Moved (before after : Placer) : Type 0 where
+  pub fair : IsFair after
+  pub keeps : (now : File) → HasPages now after.written → HasPages now before.written
+  pub counts :
+    (p : ℕ) → count_written after.written p + avail after p ≡ count_written before.written p + avail before p
+
+-- In a file that has the pages written, and is as it was where the old child looks, the new child has the same entries.
+-- Each page that it uses is one that the old child used, or was given out.
+pub record IsTwin (file now : File) (height : ℕ) (old new : Child) (before after : Placer) : Type 0 where
+  pub sound : IsSound now height (node_of now new)
+  pub entries : inside now height new ≡ inside file height old
+  pub pages : (p : ℕ) → uses now height new p + avail after p ≡ uses file height old p + avail before p
+
+pub record Placed (file : File) (height : ℕ) (old new : Child) (before after : Placer) : Type 0 where
+  pub moved : Moved before after
+  pub stored : IsStored new
+  pub twin :
+    (now : File) → Agree file now (uses file height old) → HasPages now after.written
+    → IsTwin file now height old new before after
+
+pub record AreTwins (file now : File) (height : ℕ) (old new : Children) (before after : Placer) : Type 0 where
+  pub twins : Twins file now height old new
+  pub pages :
+    (p : ℕ)
+    → total (λ child. uses now height child p) new + avail after p
+      ≡ total (λ child. uses file height child p) old + avail before p
+
+pub record AllPlaced (file : File) (height : ℕ) (old new : Children) (before after : Placer) : Type 0 where
+  pub moved : Moved before after
+  pub stored : AreStored new
+  pub sizes : child_sizes new ≡ child_sizes old
+  pub twins :
+    (now : File) → Agree file now (λ p. total (λ child. uses file height child p) old) → HasPages now after.written
+    → AreTwins file now height old new before after
+
+pub record PlacedUnder (file : File) (height : ℕ) (old new : Node) (before after : Placer) : Type 0 where
+  pub moved : Moved before after
+  pub whole : IsWhole new
+  pub small : IsSmall new
+  pub twin :
+    (now : File) → Agree file now (under file height old) → HasPages now after.written
+    → IsSound now height new × (entries_of now height new ≡ entries_of file height old)
+      × ((p : ℕ) → under now height new p + avail after p ≡ under file height old p + avail before p)

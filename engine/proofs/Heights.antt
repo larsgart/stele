@@ -1,0 +1,6 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use ℕ
+
+abbrev pub pred : ℕ → ℕ
+pred zero = zero
+pred (suc n) = n
