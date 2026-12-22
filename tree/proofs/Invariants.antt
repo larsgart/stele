@@ -28,8 +28,8 @@ rank = record {
   loop-low-measure = λ now. now.high - now.low;
 }
 
-abbrev pub route {𝓁} : route-given {𝓁, _}
-route = record {
+abbrev pub route {𝓁} : (g : _) → route-given {𝓁, _} g
+route _ = record {
   loop-low = λ now.
     (1 ≤ now.low) × (now.low ≤ floor now.key.now now.children.now)
     × (floor now.key.now now.children.now ≤ now.high) × (now.high ≤ length now.children.now);
