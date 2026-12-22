@@ -4,14 +4,13 @@
 //! free. No list of the free pages is kept on disk: opening the store walks the tree, and what it doesn't meet is free.
 
 use crate::disk::{Disk, FileDisk};
-use crate::node::{MAX_KEY, MAX_VALUE, Node, PAGE, number};
+use crate::node::{MAX_KEY, MAX_VALUE, PAGE, decode, encode, number};
 use crate::{Error, Result};
-use std::collections::BTreeMap;
+use tree::nodes;
+use tree::{Child, Node, Pages};
 
 const MAGIC: &[u8] = b"stele\0\0\x01";
 const FIRST_NODE: u64 = 3;
-/// Deeper than any tree that fits in 2^64 pages, so a page that is its own descendant is noticed.
-const MAX_DEPTH: usize = 64;
 
 #[derive(Clone, Copy)]
 struct Tree {
@@ -23,22 +22,49 @@ struct Tree {
 }
 
 pub struct Store<D: Disk> {
-    disk: D,
+    file: PagedFile<D>,
     selector: bool,
     committed: Tree,
-    tree: Tree,
-    /// Pages that neither tree uses.
+    /// How many entries the tree has now.
+    entries: u64,
+    /// The tree now, unless it is empty.
+    root: Option<Child>,
+    /// Pages that the committed tree doesn't use.
     free: Vec<u64>,
-    /// Free pages that this transaction took.
-    taken: Vec<u64>,
-    /// Pages that this transaction took or added, and needs no more.
-    idle: Vec<u64>,
-    /// Pages of the committed tree that the new one doesn't use. A crash may still need them.
-    replaced: Vec<u64>,
-    /// The new tree's own pages.
-    fresh: BTreeMap<u64, Node>,
     changed: bool,
     broken: bool,
+}
+
+struct PagedFile<D: Disk> {
+    disk: D,
+    pages: u64,
+    /// Pages of the committed tree that the new one doesn't use. A crash may still need them.
+    replaced: Vec<u64>,
+}
+
+impl<D: Disk> Pages for PagedFile<D> {
+    type Error = Error;
+
+    fn load(&mut self, page: u64) -> Result<Node> {
+        if page < FIRST_NODE || page >= self.pages {
+            return Err(Error::Corrupt("a page lies outside the file"));
+        }
+        let mut bytes = vec![0; PAGE];
+        self.disk.read(page * PAGE as u64, &mut bytes)?;
+        decode(&bytes)
+    }
+
+    fn take(&mut self, page: u64) -> Result<Node> {
+        let node = self.load(page)?;
+        self.replaced.push(page);
+        Ok(node)
+    }
+}
+
+impl Tree {
+    fn child(&self) -> Option<Child> {
+        if self.root == 0 { None } else { Some(Child::Stored(self.root)) }
+    }
 }
 
 /// Writes an empty store.
@@ -80,15 +106,12 @@ impl<D: Disk> Store<D> {
         let tree =
             Tree { root: number(&page[8..16]), pages: number(&page[16..24]), entries: number(&page[24..32]) };
         let mut store = Store {
-            disk,
+            file: PagedFile { disk, pages: tree.pages, replaced: Vec::new() },
             selector,
             committed: tree,
-            tree,
+            entries: tree.entries,
+            root: tree.child(),
             free: Vec::new(),
-            taken: Vec::new(),
-            idle: Vec::new(),
-            replaced: Vec::new(),
-            fresh: BTreeMap::new(),
             changed: false,
             broken: false,
         };
@@ -97,112 +120,43 @@ impl<D: Disk> Store<D> {
     }
 
     pub fn into_disk(self) -> D {
-        self.disk
+        self.file.disk
     }
 
     pub fn disk(&mut self) -> &mut D {
-        &mut self.disk
+        &mut self.file.disk
     }
 
     /// How many nodes a commit would write now.
     pub fn fresh_pages(&self) -> usize {
-        self.fresh.len()
+        match &self.root {
+            Some(child) => count_loaded(child),
+            None => 0,
+        }
     }
 
     pub fn len(&self) -> u64 {
-        self.tree.entries
+        self.entries
     }
 
     /// How many pages the file has, and how many of them are free.
     pub fn pages(&self) -> (u64, usize) {
-        (self.tree.pages, self.free.len())
+        (self.file.pages, self.free.len())
     }
 
     // ---- Reading, which sees the transaction's own changes
 
     pub fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>> {
         self.check()?;
-        let mut page = self.tree.root;
-        if page == 0 {
-            return Ok(None);
-        }
-        for _ in 0..MAX_DEPTH {
-            let loaded;
-            let node = match self.fresh.get(&page) {
-                Some(node) => node,
-                None => {
-                    loaded = self.load(page)?;
-                    &loaded
-                }
-            };
-            match node {
-                Node::Leaf(entries) => {
-                    return Ok(match tree::find(entries, key) {
-                        Some(at) => Some(entries[at].1.clone()),
-                        None => None,
-                    });
-                }
-                Node::Branch(children) => page = children[tree::route(children, key)].1,
-            }
-        }
-        Err(Error::Corrupt("the tree is too deep"))
+        nodes::get(&self.root, key, &mut self.file)
     }
 
     /// The first entries from this key on, in order, and at most `limit` of them.
     pub fn scan(&mut self, from: &[u8], limit: usize) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
         self.check()?;
         let mut found = Vec::new();
-        if self.tree.root != 0 {
-            self.scan_page(self.tree.root, from, limit, 0, &mut found)?;
-        }
+        nodes::scan(&self.root, from, limit, &mut found, &mut self.file)?;
         Ok(found)
-    }
-
-    fn scan_page(
-        &mut self,
-        page: u64,
-        from: &[u8],
-        limit: usize,
-        depth: usize,
-        found: &mut Vec<(Vec<u8>, Vec<u8>)>,
-    ) -> Result<()> {
-        if depth > MAX_DEPTH {
-            return Err(Error::Corrupt("the tree is too deep"));
-        }
-        let children = {
-            let loaded;
-            let node = match self.fresh.get(&page) {
-                Some(node) => node,
-                None => {
-                    loaded = self.load(page)?;
-                    &loaded
-                }
-            };
-            match node {
-                Node::Leaf(entries) => {
-                    let mut at = tree::rank(entries, from);
-                    while at < entries.len() && found.len() < limit {
-                        found.push((entries[at].0.clone(), entries[at].1.clone()));
-                        at += 1;
-                    }
-                    return Ok(());
-                }
-                Node::Branch(children) => {
-                    let mut pages = Vec::new();
-                    for (_, child) in children[tree::route(children, from)..].iter() {
-                        pages.push(*child);
-                    }
-                    pages
-                }
-            }
-        };
-        for &child in children.iter() {
-            if found.len() >= limit {
-                break;
-            }
-            self.scan_page(child, from, limit, depth + 1, found)?;
-        }
-        Ok(())
     }
 
     // ---- Changing. If one of these fails, the whole transaction is undone.
@@ -212,27 +166,44 @@ impl<D: Disk> Store<D> {
         if key.len() > MAX_KEY || value.len() > MAX_VALUE {
             return Err(Error::TooLarge);
         }
-        let done = self.put_anywhere(key, value);
-        self.undo_unless(done)
+        self.changed = true;
+        match nodes::put_root(self.root.take(), key, value, &mut self.file) {
+            Ok((root, is_new)) => {
+                self.root = Some(root);
+                self.entries += is_new as u64;
+                Ok(())
+            }
+            Err(error) => {
+                self.rollback();
+                Err(error)
+            }
+        }
     }
 
     /// Returns whether the key was there.
     pub fn delete(&mut self, key: &[u8]) -> Result<bool> {
+        // Without this, it would write the pages on its way again for nothing.
         if self.get(key)?.is_none() {
             return Ok(false);
         }
-        let done = self.delete_present(key);
-        self.undo_unless(done)?;
-        Ok(true)
+        self.changed = true;
+        match nodes::remove_root(self.root.take(), key, &mut self.file) {
+            Ok((root, was_there)) => {
+                self.root = root;
+                self.entries -= was_there as u64;
+                Ok(was_there)
+            }
+            Err(error) => {
+                self.rollback();
+                Err(error)
+            }
+        }
     }
 
     pub fn rollback(&mut self) {
-        // The pages that were added lie beyond the committed tree's.
-        self.free.append(&mut self.taken);
-        self.idle.clear();
-        self.replaced.clear();
-        self.fresh.clear();
-        self.tree = self.committed;
+        self.file.replaced.clear();
+        self.root = self.committed.child();
+        self.entries = self.committed.entries;
         self.changed = false;
     }
 
@@ -243,235 +214,68 @@ impl<D: Disk> Store<D> {
             return Ok(());
         }
         self.broken = true;
-        for (page, node) in self.fresh.iter() {
-            self.disk.write(*page * PAGE as u64, &node.encode())?;
-        }
+        let root = match self.root.take() {
+            Some(child) => self.write_out(child)?,
+            None => 0,
+        };
+        let tree = Tree { root, pages: self.file.pages, entries: self.entries };
         let spare = !self.selector;
-        self.disk.write(description(spare) * PAGE as u64, &describe(&self.tree))?;
-        self.disk.sync()?;
-        self.disk.write(0, &[spare as u8])?;
-        self.disk.sync()?;
+        self.file.disk.write(description(spare) * PAGE as u64, &describe(&tree))?;
+        self.file.disk.sync()?;
+        self.file.disk.write(0, &[spare as u8])?;
+        self.file.disk.sync()?;
 
         self.selector = spare;
-        self.committed = self.tree;
-        self.fresh.clear();
-        self.taken.clear();
-        self.free.append(&mut self.idle);
-        self.free.append(&mut self.replaced);
+        self.committed = tree;
+        self.root = tree.child();
+        self.free.append(&mut self.file.replaced);
         self.changed = false;
         self.broken = false;
         Ok(())
+    }
+
+    /// Gives each node that has changed a page that the committed tree doesn't use, and writes it there.
+    fn write_out(&mut self, child: Child) -> Result<u64> {
+        let mut node = match child {
+            Child::Stored(page) => return Ok(page),
+            Child::Loaded(node) => *node,
+        };
+        if let Node::Branch(children) = &mut node {
+            for (_, child) in children.iter_mut() {
+                let own = std::mem::replace(child, Child::Stored(0));
+                *child = Child::Stored(self.write_out(own)?);
+            }
+        }
+        let page = match self.free.pop() {
+            Some(page) => page,
+            None => {
+                self.file.pages += 1;
+                self.file.pages - 1
+            }
+        };
+        self.file.disk.write(page * PAGE as u64, &encode(&node))?;
+        Ok(page)
     }
 
     fn check(&self) -> Result<()> {
         if self.broken { Err(Error::Broken) } else { Ok(()) }
     }
 
-    fn undo_unless(&mut self, done: Result<()>) -> Result<()> {
-        if done.is_err() {
-            self.rollback();
-        }
-        done
-    }
-
-    // ---- The tree
-
-    fn put_anywhere(&mut self, key: &[u8], value: &[u8]) -> Result<()> {
-        self.changed = true;
-        if self.tree.root == 0 {
-            self.tree.root = self.add(Node::Leaf(vec![(key.to_vec(), value.to_vec())]));
-            self.tree.entries = 1;
-            return Ok(());
-        }
-        let (page, more) = self.put_under(self.tree.root, key, value, 0)?;
-        self.tree.root = match more {
-            None => page,
-            Some((first, right)) => self.add(Node::Branch(vec![(Vec::new(), page), (first, right)])),
-        };
-        Ok(())
-    }
-
-    /// Returns the page's new number, and the page to its right if it had to split.
-    fn put_under(
-        &mut self,
-        page: u64,
-        key: &[u8],
-        value: &[u8],
-        depth: usize,
-    ) -> Result<(u64, Option<(Vec<u8>, u64)>)> {
-        if depth > MAX_DEPTH {
-            return Err(Error::Corrupt("the tree is too deep"));
-        }
-        let mut node = self.take(page)?;
-        match &mut node {
-            Node::Leaf(entries) => {
-                if tree::put(entries, key, value) {
-                    self.tree.entries += 1;
-                }
-            }
-            Node::Branch(children) => {
-                let at = tree::route(children, key);
-                let (child, more) = self.put_under(children[at].1, key, value, depth + 1)?;
-                children[at].1 = child;
-                if let Some(right) = more {
-                    children.insert(at + 1, right);
-                }
-            }
-        }
-        if node.size() <= PAGE {
-            return Ok((self.add(node), None));
-        }
-        let (first, upper) = node.split();
-        let left = self.add(node);
-        let right = self.add(upper);
-        Ok((left, Some((first, right))))
-    }
-
-    fn delete_present(&mut self, key: &[u8]) -> Result<()> {
-        self.changed = true;
-        self.tree.root = match self.delete_under(self.tree.root, key, 0)? {
-            None => 0,
-            Some(page) => self.shorten(page)?,
-        };
-        self.tree.entries -= 1;
-        Ok(())
-    }
-
-    /// Returns the page's new number, or nothing if it is empty now.
-    fn delete_under(&mut self, page: u64, key: &[u8], depth: usize) -> Result<Option<u64>> {
-        if depth > MAX_DEPTH {
-            return Err(Error::Corrupt("the tree is too deep"));
-        }
-        let mut node = self.take(page)?;
-        let is_empty = match &mut node {
-            Node::Leaf(entries) => {
-                if !tree::remove(entries, key) {
-                    return Err(Error::Corrupt("a key has moved"));
-                }
-                entries.is_empty()
-            }
-            Node::Branch(children) => {
-                let at = tree::route(children, key);
-                match self.delete_under(children[at].1, key, depth + 1)? {
-                    Some(child) => {
-                        children[at].1 = child;
-                        self.join_small(children, at)?;
-                    }
-                    None => {
-                        children.remove(at);
-                        if at == 0 && !children.is_empty() {
-                            children[0].0.clear();
-                        }
-                    }
-                }
-                children.is_empty()
-            }
-        };
-        Ok(if is_empty { None } else { Some(self.add(node)) })
-    }
-
-    /// If this child has little left, it joins a neighbour that has room.
-    fn join_small(&mut self, children: &mut Vec<(Vec<u8>, u64)>, at: usize) -> Result<()> {
-        let small = match self.fresh.get(&children[at].1) {
-            Some(node) => node.size(),
-            None => return Ok(()),
-        };
-        if small > PAGE / 4 {
-            return Ok(());
-        }
-        for left in [at, at.wrapping_sub(1)] {
-            if left >= children.len() || left + 1 >= children.len() {
-                continue;
-            }
-            let other = if left == at { at + 1 } else { left };
-            // A branch's first key comes back when it joins, so this leaves room for that.
-            if small + self.size_of(children[other].1)? > PAGE - MAX_KEY - 10 {
-                continue;
-            }
-            let (first, right) = children.remove(left + 1);
-            let mut node = self.take(children[left].1)?;
-            node.join(first, self.take(right)?)?;
-            children[left].1 = self.add(node);
-            return Ok(());
-        }
-        Ok(())
-    }
-
-    fn size_of(&mut self, page: u64) -> Result<usize> {
-        match self.fresh.get(&page) {
-            Some(node) => Ok(node.size()),
-            None => Ok(self.load(page)?.size()),
-        }
-    }
-
-    /// A root with one child gives way to it.
-    fn shorten(&mut self, mut root: u64) -> Result<u64> {
-        loop {
-            let only = match self.fresh.get(&root) {
-                Some(Node::Branch(children)) if children.len() == 1 => children[0].1,
-                Some(_) => return Ok(root),
-                None => match self.load(root)? {
-                    Node::Branch(children) if children.len() == 1 => children[0].1,
-                    _ => return Ok(root),
-                },
-            };
-            self.take(root)?;
-            root = only;
-        }
-    }
-
-    // ---- Pages
-
-    fn load(&mut self, page: u64) -> Result<Node> {
-        if page < FIRST_NODE || page >= self.tree.pages {
-            return Err(Error::Corrupt("a page lies outside the file"));
-        }
-        let mut bytes = vec![0; PAGE];
-        self.disk.read(page * PAGE as u64, &mut bytes)?;
-        Node::decode(&bytes)
-    }
-
-    /// Removes a page from the new tree. The committed one keeps its own.
-    fn take(&mut self, page: u64) -> Result<Node> {
-        if let Some(node) = self.fresh.remove(&page) {
-            self.idle.push(page);
-            return Ok(node);
-        }
-        let node = self.load(page)?;
-        self.replaced.push(page);
-        Ok(node)
-    }
-
-    /// Gives a node a page that the committed tree doesn't use.
-    fn add(&mut self, node: Node) -> u64 {
-        let page = if let Some(page) = self.idle.pop() {
-            page
-        } else if let Some(page) = self.free.pop() {
-            self.taken.push(page);
-            page
-        } else {
-            self.tree.pages += 1;
-            self.tree.pages - 1
-        };
-        self.fresh.insert(page, node);
-        page
-    }
-
     // ---- Checking the whole tree
 
     /// Walks the committed tree, checks it, and returns the pages that it doesn't use.
     fn unused(&mut self) -> Result<Vec<u64>> {
-        let mut is_used = vec![false; self.tree.pages as usize];
+        let mut is_used = vec![false; self.committed.pages as usize];
         let mut entries = 0;
-        if self.tree.root != 0 {
+        if self.committed.root != 0 {
             let mut leaf_depth = None;
-            self.walk(self.tree.root, None, None, 0, &mut is_used, &mut entries, &mut leaf_depth)?;
+            self.walk(self.committed.root, None, None, 0, &mut is_used, &mut entries, &mut leaf_depth)?;
         }
-        if entries != self.tree.entries {
+        if entries != self.committed.entries {
             return Err(Error::Corrupt("the count of entries is wrong"));
         }
         let mut unused = Vec::new();
-        for page in (FIRST_NODE..self.tree.pages).rev() {
+        for page in (FIRST_NODE..self.committed.pages).rev() {
             if !is_used[page as usize] {
                 unused.push(page);
             }
@@ -502,7 +306,7 @@ impl<D: Disk> Store<D> {
         entries: &mut u64,
         leaf_depth: &mut Option<usize>,
     ) -> Result<()> {
-        let node = self.load(page)?;
+        let node = self.file.load(page)?;
         if is_used[page as usize] {
             return Err(Error::Corrupt("a page has two parents"));
         }
@@ -543,12 +347,28 @@ impl<D: Disk> Store<D> {
                             return Err(Error::Corrupt("the keys are out of order"));
                         }
                     }
-                    self.walk(children[at].1, from, to, depth + 1, is_used, entries, leaf_depth)?;
+                    let Child::Stored(child) = &children[at].1 else {
+                        return Err(Error::Corrupt("a page has no number"));
+                    };
+                    self.walk(*child, from, to, depth + 1, is_used, entries, leaf_depth)?;
                 }
             }
         }
         Ok(())
     }
+}
+
+fn count_loaded(child: &Child) -> usize {
+    let Child::Loaded(node) = child else {
+        return 0;
+    };
+    let mut count = 1;
+    if let Node::Branch(children) = &**node {
+        for (_, child) in children.iter() {
+            count += count_loaded(child);
+        }
+    }
+    count
 }
 
 fn is_below(key: &[u8], high: Option<&[u8]>) -> bool {

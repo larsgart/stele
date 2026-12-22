@@ -59,7 +59,8 @@ first run some minutes more, to verify Rattle's standard library.
 - **Proved, of the definitions:** they describe a map (`proofs/Laws.antt`). What was put is found, what was removed
   isn't, and no other key changes.
 - **Not proved yet:** the tree over many pages, so put and delete through branches, joining pages, and scans. The store
-  isn't proved to call the page code as its contracts ask, such as with sorted entries.
+  isn't proved to call the page code as its contracts ask, such as with sorted entries. That code is
+  `tree/src/nodes.rt`, which the build marks as unproved.
 
 ## License
 

@@ -3,6 +3,8 @@ load("@rattle//bazel:rules.bzl", "rattle_library")
 # Proved, unlike the store: what the tree does to the entries in memory.
 rattle_library(
     name = "tree",
+    # The tree over many pages is still to be proved.
+    unproved = ["nodes"],
     visibility = ["//visibility:public"],
     deps = ["@rattle//library/std"],
 )

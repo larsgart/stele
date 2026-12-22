@@ -1,0 +1,347 @@
+//! The tree. A change takes the pages on its way out of the file, and the nodes own each other from then on.
+
+use crate::{PAGE, cut, find, put, rank, remove, route};
+use std::mem;
+
+#[derive(Drop)]
+pub enum Node {
+    Leaf(Vec<(Vec<u8>, Vec<u8>)>),
+    /// A child has the keys from its own up to the next child's. The first child's key is empty.
+    Branch(Vec<(Vec<u8>, Child)>),
+}
+
+#[derive(Drop)]
+pub enum Child {
+    /// It is in the file, in this page.
+    Stored(u64),
+    /// It has changed.
+    Loaded(Box<Node>),
+}
+
+/// The file's pages.
+pub trait Pages {
+    type Error;
+
+    /// Reads a node.
+    fn load(&mut self, page: u64) -> Result<Node, Self::Error>;
+
+    /// Reads a node, which the new tree won't have in this page any more.
+    fn take(&mut self, page: u64) -> Result<Node, Self::Error>;
+}
+
+/// The bytes that a node takes in its page.
+pub fn size(node: &Node) -> usize {
+    let mut size = 3;
+    match node {
+        Node::Leaf(entries) => {
+            for entry in entries {
+                size += 4 + entry.0.len() + entry.1.len();
+            }
+        }
+        Node::Branch(children) => {
+            for child in children {
+                size += 10 + child.0.len();
+            }
+        }
+    }
+    size
+}
+
+fn take_child<P: Pages>(child: Child, pages: &mut P) -> Result<Node, P::Error> {
+    match child {
+        Child::Stored(page) => pages.take(page),
+        Child::Loaded(node) => Ok(*node),
+    }
+}
+
+fn loaded(node: Node) -> Child {
+    Child::Loaded(Box::new(node))
+}
+
+/// Takes a child out, to change it. Its place has to be filled again.
+fn take_at<P: Pages>(children: &mut Vec<(Vec<u8>, Child)>, at: usize, pages: &mut P) -> Result<Node, P::Error> {
+    let child = mem::replace(&mut children[at].1, Child::Stored(0));
+    take_child(child, pages)
+}
+
+// ---- Looking
+
+pub fn get<P: Pages>(root: &Option<Child>, key: &[u8], pages: &mut P) -> Result<Option<Vec<u8>>, P::Error> {
+    match root {
+        None => Ok(None),
+        Some(child) => get_child(child, key, pages),
+    }
+}
+
+fn get_child<P: Pages>(child: &Child, key: &[u8], pages: &mut P) -> Result<Option<Vec<u8>>, P::Error> {
+    match child {
+        Child::Stored(page) => {
+            let node = pages.load(*page)?;
+            get_under(&node, key, pages)
+        }
+        Child::Loaded(node) => get_under(node, key, pages),
+    }
+}
+
+fn get_under<P: Pages>(node: &Node, key: &[u8], pages: &mut P) -> Result<Option<Vec<u8>>, P::Error> {
+    match node {
+        Node::Leaf(entries) => match find(entries, key) {
+            Some(at) => Ok(Some(entries[at].1.to_vec())),
+            None => Ok(None),
+        },
+        Node::Branch(children) => get_child(&children[route(children, key)].1, key, pages),
+    }
+}
+
+/// Adds the first entries from this key on, until there are `limit` of them.
+pub fn scan<P: Pages>(
+    root: &Option<Child>,
+    from: &[u8],
+    limit: usize,
+    found: &mut Vec<(Vec<u8>, Vec<u8>)>,
+    pages: &mut P,
+) -> Result<(), P::Error> {
+    match root {
+        None => Ok(()),
+        Some(child) => scan_child(child, from, limit, found, pages),
+    }
+}
+
+fn scan_child<P: Pages>(
+    child: &Child,
+    from: &[u8],
+    limit: usize,
+    found: &mut Vec<(Vec<u8>, Vec<u8>)>,
+    pages: &mut P,
+) -> Result<(), P::Error> {
+    match child {
+        Child::Stored(page) => {
+            let node = pages.load(*page)?;
+            scan_under(&node, from, limit, found, pages)
+        }
+        Child::Loaded(node) => scan_under(node, from, limit, found, pages),
+    }
+}
+
+fn scan_under<P: Pages>(
+    node: &Node,
+    from: &[u8],
+    limit: usize,
+    found: &mut Vec<(Vec<u8>, Vec<u8>)>,
+    pages: &mut P,
+) -> Result<(), P::Error> {
+    match node {
+        Node::Leaf(entries) => {
+            let mut at = rank(entries, from);
+            while at < entries.len() && found.len() < limit {
+                found.push((entries[at].0.to_vec(), entries[at].1.to_vec()));
+                at += 1;
+            }
+        }
+        Node::Branch(children) => {
+            let mut at = route(children, from);
+            while at < children.len() && found.len() < limit {
+                scan_child(&children[at].1, from, limit, found, pages)?;
+                at += 1;
+            }
+        }
+    }
+    Ok(())
+}
+
+// ---- Putting
+
+/// Returns the new root, and whether the key is new.
+pub fn put_root<P: Pages>(
+    root: Option<Child>,
+    key: &[u8],
+    value: &[u8],
+    pages: &mut P,
+) -> Result<(Child, bool), P::Error> {
+    let Some(child) = root else {
+        let mut entries = Vec::new();
+        entries.push((key.to_vec(), value.to_vec()));
+        return Ok((loaded(Node::Leaf(entries)), true));
+    };
+    let node = take_child(child, pages)?;
+    let (node, more, is_new) = put_under(node, key, value, pages)?;
+    let Some((first, right)) = more else {
+        return Ok((loaded(node), is_new));
+    };
+    let mut children = Vec::new();
+    children.push((Vec::new(), loaded(node)));
+    children.push((first, loaded(right)));
+    Ok((loaded(Node::Branch(children)), is_new))
+}
+
+/// Returns the node, what it had no room for with the first key that may have, and whether the key is new.
+fn put_under<P: Pages>(
+    node: Node,
+    key: &[u8],
+    value: &[u8],
+    pages: &mut P,
+) -> Result<(Node, Option<(Vec<u8>, Node)>, bool), P::Error> {
+    match node {
+        Node::Leaf(mut entries) => {
+            let is_new = put(&mut entries, key, value);
+            let (node, more) = split_leaf(entries);
+            Ok((node, more, is_new))
+        }
+        Node::Branch(mut children) => {
+            let at = route(&children, key);
+            let child = take_at(&mut children, at, pages)?;
+            let (left, more, is_new) = put_under(child, key, value, pages)?;
+            children[at].1 = loaded(left);
+            if let Some((first, right)) = more {
+                children.insert(at + 1, (first, loaded(right)));
+            }
+            let (node, more) = split_branch(children);
+            Ok((node, more, is_new))
+        }
+    }
+}
+
+fn split_leaf(mut entries: Vec<(Vec<u8>, Vec<u8>)>) -> (Node, Option<(Vec<u8>, Node)>) {
+    let mut sizes = Vec::new();
+    let mut total = 0;
+    for entry in &entries {
+        let size = 4 + entry.0.len() + entry.1.len();
+        sizes.push(size);
+        total += size;
+    }
+    if total <= PAGE - 3 {
+        return (Node::Leaf(entries), None);
+    }
+    let upper = entries.split_off(cut(&sizes));
+    let first = upper[0].0.to_vec();
+    (Node::Leaf(entries), Some((first, Node::Leaf(upper))))
+}
+
+fn split_branch(mut children: Vec<(Vec<u8>, Child)>) -> (Node, Option<(Vec<u8>, Node)>) {
+    let mut sizes = Vec::new();
+    let mut total = 0;
+    for child in &children {
+        let size = 10 + child.0.len();
+        sizes.push(size);
+        total += size;
+    }
+    if total <= PAGE - 3 {
+        return (Node::Branch(children), None);
+    }
+    let mut upper = children.split_off(cut(&sizes));
+    let first = mem::replace(&mut upper[0].0, Vec::new());
+    (Node::Branch(children), Some((first, Node::Branch(upper))))
+}
+
+// ---- Removing
+
+/// Returns the new root, and whether the key was there.
+pub fn remove_root<P: Pages>(
+    root: Option<Child>,
+    key: &[u8],
+    pages: &mut P,
+) -> Result<(Option<Child>, bool), P::Error> {
+    let Some(child) = root else {
+        return Ok((None, false));
+    };
+    let node = take_child(child, pages)?;
+    let (left, was_there) = remove_under(node, key, pages)?;
+    match left {
+        None => Ok((None, was_there)),
+        Some(node) => Ok((Some(shorten(node)), was_there)),
+    }
+}
+
+/// Returns the node, unless it is empty now, and whether the key was there.
+fn remove_under<P: Pages>(node: Node, key: &[u8], pages: &mut P) -> Result<(Option<Node>, bool), P::Error> {
+    match node {
+        Node::Leaf(mut entries) => {
+            let was_there = remove(&mut entries, key);
+            if entries.is_empty() { Ok((None, was_there)) } else { Ok((Some(Node::Leaf(entries)), was_there)) }
+        }
+        Node::Branch(mut children) => {
+            let at = route(&children, key);
+            let child = take_at(&mut children, at, pages)?;
+            let (left, was_there) = remove_under(child, key, pages)?;
+            match left {
+                Some(child) => {
+                    let is_small = size(&child) <= PAGE / 4;
+                    children[at].1 = loaded(child);
+                    if is_small && !join(&mut children, at, pages)? && at > 0 {
+                        join(&mut children, at - 1, pages)?;
+                    }
+                }
+                None => {
+                    children.remove(at);
+                    if children.is_empty() {
+                        return Ok((None, was_there));
+                    }
+                    children[0].0 = Vec::new();
+                }
+            }
+            Ok((Some(Node::Branch(children)), was_there))
+        }
+    }
+}
+
+/// Joins a child with the next one if they fit in a page. Returns whether they did.
+fn join<P: Pages>(children: &mut Vec<(Vec<u8>, Child)>, at: usize, pages: &mut P) -> Result<bool, P::Error> {
+    if at + 1 >= children.len() {
+        return Ok(false);
+    }
+    // A branch's first key comes back when it joins, so this leaves room for that.
+    if size_of(&children[at].1, pages)? + size_of(&children[at + 1].1, pages)? > PAGE - 522 {
+        return Ok(false);
+    }
+    let (first, right) = children.remove(at + 1);
+    let right = take_child(right, pages)?;
+    let left = take_at(children, at, pages)?;
+    children[at].1 = loaded(merge(left, first, right));
+    Ok(true)
+}
+
+fn size_of<P: Pages>(child: &Child, pages: &mut P) -> Result<usize, P::Error> {
+    match child {
+        Child::Stored(page) => {
+            let node = pages.load(*page)?;
+            Ok(size(&node))
+        }
+        Child::Loaded(node) => Ok(size(node)),
+    }
+}
+
+/// The two are as deep as each other, and the right one's keys start from `first`.
+fn merge(left: Node, first: Vec<u8>, right: Node) -> Node {
+    match (left, right) {
+        (Node::Leaf(mut entries), Node::Leaf(mut more)) => {
+            entries.append(&mut more);
+            Node::Leaf(entries)
+        }
+        (Node::Branch(mut children), Node::Branch(mut more)) => {
+            more[0].0 = first;
+            children.append(&mut more);
+            Node::Branch(children)
+        }
+        _ => panic!("two siblings differ in depth"),
+    }
+}
+
+/// A root with one child gives way to it.
+fn shorten(node: Node) -> Child {
+    let mut root = loaded(node);
+    loop {
+        let only = match root {
+            Child::Loaded(node) => match *node {
+                Node::Branch(mut children) => {
+                    if children.len() != 1 {
+                        return loaded(Node::Branch(children));
+                    }
+                    children.remove(0).1
+                }
+                leaf => return loaded(leaf),
+            },
+            stored => return stored,
+        };
+        root = only;
+    }
+}

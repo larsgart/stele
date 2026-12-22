@@ -1,139 +1,78 @@
-//! A page of the tree.
-//!
-//! On disk: its kind, a count of 2 bytes, and then each entry. An entry of a leaf is its key's size and its value's, of
+//! How a node is laid out in its page: its kind, a count of 2 bytes, and then each entry. An entry of a leaf is its key's size and its value's, of
 //! 2 bytes each, and the two. An entry of a branch is a key's size, the key, and a child's page of 8 bytes. Numbers are
 //! little-endian.
 
 use crate::{Error, Result};
+use tree::{Child, Node};
 
 pub use tree::PAGE;
 
 pub const MAX_KEY: usize = 512;
 pub const MAX_VALUE: usize = 1024;
 
-const HEADER: usize = 3;
 const LEAF: u8 = 1;
 const BRANCH: u8 = 2;
 
-pub enum Node {
-    Leaf(Vec<(Vec<u8>, Vec<u8>)>),
-    /// A child has the keys from its own up to the next child's. The first child's key is empty.
-    Branch(Vec<(Vec<u8>, u64)>),
+/// All its children have to be stored.
+pub fn encode(node: &Node) -> Vec<u8> {
+    let mut page = Vec::with_capacity(PAGE);
+    match node {
+        Node::Leaf(entries) => {
+            page.push(LEAF);
+            push_size(&mut page, entries.len());
+            for (key, value) in entries.iter() {
+                push_size(&mut page, key.len());
+                push_size(&mut page, value.len());
+                page.extend_from_slice(key);
+                page.extend_from_slice(value);
+            }
+        }
+        Node::Branch(children) => {
+            page.push(BRANCH);
+            push_size(&mut page, children.len());
+            for (key, child) in children.iter() {
+                let Child::Stored(child) = child else {
+                    panic!("a child has no page");
+                };
+                push_size(&mut page, key.len());
+                page.extend_from_slice(key);
+                page.extend_from_slice(&child.to_le_bytes());
+            }
+        }
+    }
+    assert!(page.len() <= PAGE);
+    page.resize(PAGE, 0);
+    page
 }
 
-impl Node {
-    pub fn size(&self) -> usize {
-        let mut size = HEADER;
-        match self {
-            Node::Leaf(entries) => {
-                for (key, value) in entries.iter() {
-                    size += 4 + key.len() + value.len();
-                }
-            }
-            Node::Branch(children) => {
-                for (key, _) in children.iter() {
-                    size += 10 + key.len();
-                }
-            }
-        }
-        size
-    }
-
-    pub fn encode(&self) -> Vec<u8> {
-        let mut page = Vec::with_capacity(PAGE);
-        match self {
-            Node::Leaf(entries) => {
-                page.push(LEAF);
-                push_size(&mut page, entries.len());
-                for (key, value) in entries.iter() {
-                    push_size(&mut page, key.len());
-                    push_size(&mut page, value.len());
-                    page.extend_from_slice(key);
-                    page.extend_from_slice(value);
-                }
-            }
-            Node::Branch(children) => {
-                page.push(BRANCH);
-                push_size(&mut page, children.len());
-                for (key, child) in children.iter() {
-                    push_size(&mut page, key.len());
-                    page.extend_from_slice(key);
-                    page.extend_from_slice(&child.to_le_bytes());
-                }
-            }
-        }
-        assert!(page.len() <= PAGE);
-        page.resize(PAGE, 0);
-        page
-    }
-
-    pub fn decode(page: &[u8]) -> Result<Node> {
-        let mut rest = page;
-        let kind = take(&mut rest, 1)?[0];
-        let count = take_size(&mut rest)?;
-        if kind == LEAF {
-            let mut entries = Vec::new();
-            for _ in 0..count {
-                let key_size = take_size(&mut rest)?;
-                let value_size = take_size(&mut rest)?;
-                let key = take(&mut rest, key_size)?.to_vec();
-                let value = take(&mut rest, value_size)?.to_vec();
-                entries.push((key, value));
-            }
-            return Ok(Node::Leaf(entries));
-        }
-        if kind != BRANCH {
-            return Err(Error::Corrupt("a page is no node"));
-        }
-        let mut children = Vec::new();
+pub fn decode(page: &[u8]) -> Result<Node> {
+    let mut rest = page;
+    let kind = take(&mut rest, 1)?[0];
+    let count = take_size(&mut rest)?;
+    if kind == LEAF {
+        let mut entries = Vec::new();
         for _ in 0..count {
             let key_size = take_size(&mut rest)?;
+            let value_size = take_size(&mut rest)?;
             let key = take(&mut rest, key_size)?.to_vec();
-            children.push((key, number(take(&mut rest, 8)?)));
+            let value = take(&mut rest, value_size)?.to_vec();
+            entries.push((key, value));
         }
-        if children.is_empty() {
-            return Err(Error::Corrupt("a branch has no child"));
-        }
-        Ok(Node::Branch(children))
+        return Ok(Node::Leaf(entries));
     }
-
-    /// Moves the upper half into a new node, and returns that with the first key it may hold.
-    pub fn split(&mut self) -> (Vec<u8>, Node) {
-        let mut sizes = Vec::new();
-        match self {
-            Node::Leaf(entries) => {
-                for (key, value) in entries.iter() {
-                    sizes.push(4 + key.len() + value.len());
-                }
-                let upper = entries.split_off(tree::cut(&sizes));
-                (upper[0].0.clone(), Node::Leaf(upper))
-            }
-            Node::Branch(children) => {
-                for (key, _) in children.iter() {
-                    sizes.push(10 + key.len());
-                }
-                let mut upper = children.split_off(tree::cut(&sizes));
-                let first = std::mem::take(&mut upper[0].0);
-                (first, Node::Branch(upper))
-            }
-        }
+    if kind != BRANCH {
+        return Err(Error::Corrupt("a page is no node"));
     }
-
-    /// Takes in the node to the right, whose keys start from `first`.
-    pub fn join(&mut self, first: Vec<u8>, right: Node) -> Result<()> {
-        match (self, right) {
-            (Node::Leaf(entries), Node::Leaf(mut more)) => {
-                entries.append(&mut more);
-                Ok(())
-            }
-            (Node::Branch(children), Node::Branch(mut more)) => {
-                more[0].0 = first;
-                children.append(&mut more);
-                Ok(())
-            }
-            _ => Err(Error::Corrupt("two siblings differ in depth")),
-        }
+    let mut children = Vec::new();
+    for _ in 0..count {
+        let key_size = take_size(&mut rest)?;
+        let key = take(&mut rest, key_size)?.to_vec();
+        children.push((key, Child::Stored(number(take(&mut rest, 8)?))));
     }
+    if children.is_empty() {
+        return Err(Error::Corrupt("a branch has no child"));
+    }
+    Ok(Node::Branch(children))
 }
 
 fn push_size(page: &mut Vec<u8>, size: usize) {
