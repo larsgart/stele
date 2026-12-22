@@ -1,0 +1,184 @@
+-- What a crash may leave after each step of a commit.
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.commit.specs.Disk use Bytes, Disk, In, IsSeen, Leaves, byte_at, more, over, put, synced, wrote
+from Rattle.commit.specs.Layout use
+    AreFit, Away, AwayFrom, IsSettled, OldOrNew, Pages, after_commit, flag, lay, spare
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false, inl, inr, leb, length, ltb, refl, take,
+    not, true, ℕ, ⊤, ◌^◌, ◌&&◌, ◌++◌, ◌+◌, ◌*◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from native.List use get_elem?
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+ruleset default_tactic = (auto, append-nil, append_assoc)
+
+-- ---- Reading what was written
+
+past-end : (bytes : List ℕ) (i : ℕ) → length bytes ≤ i → get_elem? bytes i ≡ None
+past-end [] zero _ = refl
+past-end [] (suc _) _ = refl
+past-end (_ ∷ _) zero far = absurd (omega)
+past-end (_ ∷ rest) (suc i) far = past-end rest i (omega)
+
+outside :
+    (offset : ℕ) (bytes : List ℕ) (p : ℕ) → (p < offset) ⊎ (offset + length bytes ≤ p) → byte_at offset bytes p ≡ None
+outside offset bytes p (inl before) = grind
+outside offset bytes p (inr after) =
+    let far = past-end bytes (p - offset) (omega) in grind
+
+-- ---- One write
+
+only : (x y : ℕ) → In x (y ∷ []) → x ≡ y
+only _ _ (inl is) = is
+only _ _ (inr none) = absurd none
+
+-- A byte that this write doesn't reach stays.
+kept :
+    (d : Disk) (offset : ℕ) (bytes : List ℕ) (after : Bytes) (p old : ℕ) → d.may p ≡ old ∷ []
+    → Leaves (wrote offset bytes d) after → (p < offset) ⊎ (offset + length bytes ≤ p) → after p ≡ old
+kept d offset bytes after p old clean leaves away =
+    only (after p) old
+      (subst (In (after p)) (ap (λ it. more it (d.may p)) (outside offset bytes p away) ∙ clean) (leaves p))
+
+unput :
+    (offset : ℕ) (bytes : List ℕ) (old : Bytes) (p : ℕ) → (p < offset) ⊎ (offset + length bytes ≤ p)
+    → put offset bytes old p ≡ old p
+unput offset bytes old p away = ap (λ it. over it (old p)) (outside offset bytes p away)
+
+past-page :
+    (start : ℕ) (bytes : List ℕ) (p : ℕ) → length bytes ≡ 4096 → Away start p
+    → (p < start) ⊎ (start + length bytes ≤ p)
+past-page start bytes p size away = subst (λ n. (p < start) ⊎ (start + n ≤ p)) (sym size) away
+
+pub seen-clean : (d : Disk) → ((p : ℕ) → d.may p ≡ d.view p ∷ []) → IsSeen d
+seen-clean d clean p = subst (In (d.view p)) (sym (clean p)) (inl refl)
+
+pub seen-wrote : (offset : ℕ) (bytes : List ℕ) (d : Disk) → IsSeen d → IsSeen (wrote offset bytes d)
+seen-wrote offset bytes d seen p = step (byte_at offset bytes p)
+  where
+    step : (it : Option ℕ) → In (over it (d.view p)) (more it (d.may p))
+    step None = seen p
+    step (Some _) = inl refl
+
+-- A sync leaves nothing new to a crash.
+pub synced-leaves : (d : Disk) → IsSeen d → (after : Bytes) → Leaves (synced d) after → Leaves d after
+synced-leaves d seen after leaves p =
+    subst (λ it. In it (d.may p)) (sym (only (after p) (d.view p) (leaves p))) (seen p)
+
+-- ---- Writing the pages
+
+-- Some pages are written, and these are left.
+pub record IsHalfway (all : Pages) (before : Bytes) (rest : Pages) (d : Disk) : Type 0 where
+  pub works : d.works ≡ true
+  pub seen : IsSeen d
+  pub untouched : (p : ℕ) → AwayFrom all p → d.may p ≡ before p ∷ []
+  pub reaches : lay rest d.view ≡ lay all before
+  pub among : (p : ℕ) → AwayFrom all p → AwayFrom rest p
+  pub fit : AreFit rest
+
+pub halfway-first :
+    (s : Bool) (all : Pages) (before : Bytes) (d : Disk) → d.view ≡ before → IsSettled s d → AreFit all
+    → IsHalfway all before all d
+halfway-first s all before d starts settled fit = record {
+  works = settled.works;
+  seen = seen-clean d settled.synced;
+  untouched = λ p _. settled.synced p ∙ ap (λ it. it p ∷ []) starts;
+  reaches = ap (lay all) starts;
+  among = λ _ away. away;
+  fit = fit;
+}
+
+pub page-safe :
+    (s : Bool) (all : Pages) (description : List ℕ) (before : Bytes) (page : ℕ × List ℕ) (rest : Pages) (d : Disk)
+    → IsHalfway all before (page ∷ rest) d → (after : Bytes) → Leaves (wrote (page.0 * 4096) page.1 d) after
+    → OldOrNew s all description before after
+page-safe s all description before page rest d is after leaves =
+    inl (λ p _ away.
+      kept d (page.0 * 4096) page.1 after p (before p) (is.untouched p away) leaves
+        (past-page (page.0 * 4096) page.1 p (is.fit.2) (is.among p away).0))
+
+pub halfway-next :
+    (all : Pages) (before : Bytes) (page : ℕ × List ℕ) (rest : Pages) (d : Disk)
+    → IsHalfway all before (page ∷ rest) d → IsHalfway all before rest (wrote (page.0 * 4096) page.1 d)
+halfway-next all before page rest d is = record {
+  works = is.works;
+  seen = seen-wrote (page.0 * 4096) page.1 d is.seen;
+  untouched = λ p away.
+    ap (λ it. more it (d.may p))
+      (outside (page.0 * 4096) page.1 p
+        (past-page (page.0 * 4096) page.1 p (is.fit.2) (is.among p away).0))
+    ∙ is.untouched p away;
+  reaches = is.reaches;
+  among = λ p away. (is.among p away).1;
+  fit = is.fit.3;
+}
+
+-- ---- The description
+
+pub spare-safe :
+    (s : Bool) (all : Pages) (description : List ℕ) (before : Bytes) (d : Disk) → length description ≡ 4096
+    → IsHalfway all before [] d → (after : Bytes) → Leaves (wrote (spare s) description d) after
+    → OldOrNew s all description before after
+spare-safe s all description before d size is after leaves =
+    inl (λ p far away.
+      kept d (spare s) description after p (before p) (is.untouched p away) leaves
+        (past-page (spare s) description p size far))
+
+-- Everything is written and synced, and nothing points at it yet.
+pub record IsReady (s : Bool) (all : Pages) (description : List ℕ) (before : Bytes) (d : Disk) : Type 0 where
+  pub works : d.works ≡ true
+  pub clean : (p : ℕ) → d.may p ≡ d.view p ∷ []
+  pub holds : d.view ≡ put (spare s) description (lay all before)
+
+pub ready :
+    (s : Bool) (all : Pages) (description : List ℕ) (before : Bytes) (d : Disk) → IsHalfway all before [] d
+    → IsReady s all description before (synced (wrote (spare s) description d))
+ready s all description before d is =
+    record { works = is.works; clean = λ _. refl; holds = ap (put (spare s) description) is.reaches }
+
+-- ---- The switch
+
+lay-away : (pages : Pages) (before : Bytes) (p : ℕ) → AreFit pages → AwayFrom pages p → lay pages before p ≡ before p
+lay-away [] _ _ _ _ = refl
+lay-away (page ∷ rest) before p (_, _, size, fit) (far, away) =
+    lay-away rest (put (page.0 * 4096) page.1 before) p fit away
+    ∙ unput (page.0 * 4096) page.1 before p (past-page (page.0 * 4096) page.1 p size far)
+
+pub switch-safe :
+    (s : Bool) (all : Pages) (description : List ℕ) (before : Bytes) (d : Disk) → length description ≡ 4096
+    → AreFit all → IsReady s all description before d → (after : Bytes)
+    → Leaves (wrote 0 (flag (not s) ∷ []) d) after → OldOrNew s all description before after
+switch-safe s all description before d size fit is after leaves =
+    elim (subst (In (after 0)) (ap (λ it. flag (not s) ∷ it) (is.clean 0)) (leaves 0)) [
+      | inl new ↦ inr (λ p. switched p new)
+      | inr last ↦ inl (λ p far away. stays p (only (after 0) (d.view 0) last) far away)
+    ]
+  where
+    later : (p : ℕ) → after (suc p) ≡ d.view (suc p)
+    later p = kept d 0 (flag (not s) ∷ []) after (suc p) (d.view (suc p)) (is.clean (suc p)) leaves (inr (omega))
+
+    switched : (p : ℕ) → after 0 ≡ flag (not s) → after p ≡ after_commit s all description before p
+    switched zero new = new
+    switched (suc p) _ =
+        later p ∙ ap (λ it. it (suc p)) is.holds
+        ∙ sym (unput 0 (flag (not s) ∷ []) (put (spare s) description (lay all before)) (suc p) (inr (omega)))
+
+    was : (p : ℕ) → after 0 ≡ d.view 0 → after p ≡ d.view p
+    was zero last = last
+    was (suc p) _ = later p
+
+    stays : (p : ℕ) → after 0 ≡ d.view 0 → Away (spare s) p → AwayFrom all p → after p ≡ before p
+    stays p last far away =
+        was p last ∙ ap (λ it. it p) is.holds
+        ∙ unput (spare s) description (lay all before) p (past-page (spare s) description p size far)
+        ∙ lay-away all before p fit away
+
+pub switched :
+    (s : Bool) (all : Pages) (description : List ℕ) (before : Bytes) (d : Disk)
+    → IsReady s all description before d
+    → IsSettled (not s) (synced (wrote 0 (flag (not s) ∷ []) d))
+      × ((synced (wrote 0 (flag (not s) ∷ []) d)).view ≡ after_commit s all description before)
+switched s all description before d is =
+    (record { works = is.works; synced = λ _. refl; selects = refl }, ap (put 0 (flag (not s) ∷ [])) is.holds)

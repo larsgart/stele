@@ -7,8 +7,9 @@ pub mod disk;
 pub mod node;
 pub mod store;
 
-pub use crate::disk::{Disk, FileDisk};
+pub use crate::disk::FileDisk;
 pub use crate::store::Store;
+pub use commit::Disk;
 
 use std::io;
 

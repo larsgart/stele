@@ -1,0 +1,8 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Proved: whatever moment a crash comes at, a commit is whole or undone.
+rattle_library(
+    name = "commit",
+    visibility = ["//visibility:public"],
+    deps = ["@rattle//library/std"],
+)

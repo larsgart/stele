@@ -1,0 +1,5 @@
+-- To trust this crate, read Disk, Layout and the clauses in src/.
+pub mod Disk
+pub mod Layout
+pub use Rattle.commit.specs.Disk as disk
+pub use Rattle.commit.specs.Layout as layout

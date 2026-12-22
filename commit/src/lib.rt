@@ -1,0 +1,103 @@
+//! Writes a commit so that a crash at any moment leaves the old file or the new one.
+//!
+//! Byte 0 is the selector: it says whether page 1 or page 2 describes the current tree. A commit writes its pages and
+//! the spare description, syncs, switches the selector, and syncs again.
+
+#![targets("x86_64-linux")]
+
+pub const PAGE: usize = 4096;
+
+/// Where the bytes are kept. What these clauses say of a real disk is assumed, not proved.
+pub trait Disk {
+    type Error;
+
+    ghost state: { Self → specs.disk.Disk };
+    /// What a crash may leave. A write has to keep to it before it is made, so it also binds a commit that is killed
+    /// halfway or never returns.
+    ghost allows: { Self → specs.disk.Bytes → Type 0 };
+
+    /// Fills the buffer, or fails.
+    fn read(&mut self, offset: usize, buffer: &mut [u8]) -> Result<(), Self::Error>
+        ensures reads {
+            (it : _) → result ≡ Ok it → buffer.new ≡ specs.disk.read offset (length buffer.old) (state self.old).view
+        }
+        ensures keeps { state self.new ≡ state self.old }
+        ensures same { (after : _) → allows self.old after → allows self.new after };
+
+    /// Writes all of it, or fails and may have written any of it.
+    fn write(&mut self, offset: usize, bytes: &[u8]) -> Result<(), Self::Error>
+        requires works { (state self.old).works ≡ true }
+        requires safe {
+            (after : _) → specs.disk.Leaves (specs.disk.wrote offset bytes.now (state self.old)) after
+            → allows self.old after
+        }
+        ensures done { (it : _) → result ≡ Ok it → state self.new ≡ specs.disk.wrote offset bytes.now (state self.old) }
+        ensures fails { (it : _) → result ≡ Err it → state self.new ≡ specs.disk.tore offset bytes.now (state self.old) }
+        ensures same { (after : _) → allows self.old after → allows self.new after };
+
+    /// Returns once every write so far is durable.
+    fn sync(&mut self) -> Result<(), Self::Error>
+        requires { (state self.old).works ≡ true }
+        ensures done { (it : _) → result ≡ Ok it → state self.new ≡ specs.disk.synced (state self.old) }
+        ensures fails { (it : _) → result ≡ Err it → state self.new ≡ specs.disk.broke (state self.old) }
+        ensures same { (after : _) → allows self.old after → allows self.new after };
+}
+
+/// Writes these pages, each by its number, and switches to this description. Returns the new selector.
+///
+/// The current tree may not use any of these pages: a crash can leave anything in them.
+pub fn commit<D: Disk>(
+    disk: &mut D,
+    selector: bool,
+    pages: &[(usize, Vec<u8>)],
+    description: &[u8],
+) -> Result<bool, D::Error>
+    ghost before: { specs.disk.Bytes }
+    requires starts { (D-Disk.state disk.old).view ≡ before }
+    requires settled { specs.layout.IsSettled selector (D-Disk.state disk.old) }
+    requires fit { specs.layout.AreFit pages.now }
+    requires size { length description.now ≡ 4096 }
+    requires safe {
+        (after : _) → specs.layout.OldOrNew selector pages.now description.now before after
+        → D-Disk.allows disk.old after
+    }
+    ensures done {
+        (now : _) → result ≡ Ok now
+        → specs.layout.IsSettled now (D-Disk.state disk.new)
+          × ((D-Disk.state disk.new).view ≡ specs.layout.after_commit selector pages.now description.now before)
+    }
+    ensures always {
+        (after : _) → specs.disk.Leaves (D-Disk.state disk.new) after
+        → specs.layout.OldOrNew selector pages.now description.now before after
+    }
+    ensures same { (after : _) → D-Disk.allows disk.old after → D-Disk.allows disk.new after }
+{
+    for page in pages {
+        disk.write(page.0 * PAGE, &page.1)?;
+    }
+    settle(disk, if selector { PAGE } else { 2 * PAGE }, description)?;
+    settle(disk, 0, &[if selector { 0 } else { 1 }])?;
+    Ok(!selector)
+}
+
+/// Writes and syncs.
+fn settle<D: Disk>(disk: &mut D, offset: usize, bytes: &[u8]) -> Result<(), D::Error>
+    requires works { (D-Disk.state disk.old).works ≡ true }
+    requires seen { specs.disk.IsSeen (D-Disk.state disk.old) }
+    requires safe {
+        (after : _) → specs.disk.Leaves (specs.disk.wrote offset bytes.now (D-Disk.state disk.old)) after
+        → D-Disk.allows disk.old after
+    }
+    ensures done {
+        (it : _) → result ≡ Ok it
+        → D-Disk.state disk.new ≡ specs.disk.synced (specs.disk.wrote offset bytes.now (D-Disk.state disk.old))
+    }
+    ensures always {
+        (after : _) → specs.disk.Leaves (D-Disk.state disk.new) after
+        → specs.disk.Leaves (specs.disk.wrote offset bytes.now (D-Disk.state disk.old)) after
+    }
+    ensures same { (after : _) → D-Disk.allows disk.old after → D-Disk.allows disk.new after }
+{
+    disk.write(offset, bytes)?;
+    disk.sync()
+}

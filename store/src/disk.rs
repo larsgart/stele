@@ -1,17 +1,9 @@
 //! Where the bytes are kept.
 
-use crate::Result;
+use crate::{Error, Result};
+use commit::Disk;
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
-
-pub trait Disk {
-    /// Fills the buffer, or fails.
-    fn read(&mut self, offset: u64, buffer: &mut [u8]) -> Result<()>;
-    /// Writes all of it, or fails and may have written any of it.
-    fn write(&mut self, offset: u64, bytes: &[u8]) -> Result<()>;
-    /// Returns once every write so far is durable.
-    fn sync(&mut self) -> Result<()>;
-}
 
 pub struct FileDisk {
     file: File,
@@ -52,14 +44,16 @@ fn folder_of(path: &str) -> &str {
 }
 
 impl Disk for FileDisk {
-    fn read(&mut self, offset: u64, buffer: &mut [u8]) -> Result<()> {
-        self.file.seek(SeekFrom::Start(offset))?;
+    type Error = Error;
+
+    fn read(&mut self, offset: usize, buffer: &mut [u8]) -> Result<()> {
+        self.file.seek(SeekFrom::Start(offset as u64))?;
         self.file.read_exact(buffer)?;
         Ok(())
     }
 
-    fn write(&mut self, offset: u64, bytes: &[u8]) -> Result<()> {
-        self.file.seek(SeekFrom::Start(offset))?;
+    fn write(&mut self, offset: usize, bytes: &[u8]) -> Result<()> {
+        self.file.seek(SeekFrom::Start(offset as u64))?;
         self.file.write_all(bytes)?;
         Ok(())
     }

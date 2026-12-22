@@ -1,4 +1,4 @@
-//! A disk in memory, as D0 models one. A crash keeps, of each byte written since the last sync, any value it has had
+//! A disk in memory, as `commit/specs/Disk.antt` models one. A crash keeps, of each byte written since the last sync, any value it has had
 //! since. After a sync that failed, that also goes for what it should have kept, whatever later syncs say.
 
 use crate::random::Random;
@@ -108,8 +108,9 @@ fn stopped() -> Error {
 }
 
 impl Disk for SimDisk {
-    fn read(&mut self, offset: u64, buffer: &mut [u8]) -> Result<()> {
-        let offset = offset as usize;
+    type Error = Error;
+
+    fn read(&mut self, offset: usize, buffer: &mut [u8]) -> Result<()> {
         if self.view.len() < offset + buffer.len() {
             return Err(Error::Io(io::Error::from(io::ErrorKind::UnexpectedEof)));
         }
@@ -118,10 +119,10 @@ impl Disk for SimDisk {
         Ok(())
     }
 
-    fn write(&mut self, offset: u64, bytes: &[u8]) -> Result<()> {
+    fn write(&mut self, offset: usize, bytes: &[u8]) -> Result<()> {
         // One that is cut off is done all the same, and a crash may keep any part of it.
-        put(&mut self.view, offset as usize, bytes);
-        self.unsynced.push(Write { offset: offset as usize, bytes: bytes.to_vec() });
+        put(&mut self.view, offset, bytes);
+        self.unsynced.push(Write { offset, bytes: bytes.to_vec() });
         if self.count_call() || self.fails_sync { Ok(()) } else { Err(stopped()) }
     }
 

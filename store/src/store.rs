@@ -3,9 +3,10 @@
 //! Byte 0 of the file is the selector. It says which of pages 1 and 2 describes the current tree. The rest are nodes, or
 //! free. No list of the free pages is kept on disk: opening the store walks the tree, and what it doesn't meet is free.
 
-use crate::disk::{Disk, FileDisk};
+use crate::disk::FileDisk;
 use crate::node::{MAX_KEY, MAX_VALUE, PAGE, decode, encode, number};
 use crate::{Error, Result};
+use commit::Disk;
 use tree::{nodes, removing, scanning};
 use tree::{Child, Node, Pages};
 
@@ -21,7 +22,7 @@ struct Tree {
     entries: u64,
 }
 
-pub struct Store<D: Disk> {
+pub struct Store<D: Disk<Error = Error>> {
     file: PagedFile<D>,
     selector: bool,
     committed: Tree,
@@ -35,14 +36,14 @@ pub struct Store<D: Disk> {
     broken: bool,
 }
 
-struct PagedFile<D: Disk> {
+struct PagedFile<D: Disk<Error = Error>> {
     disk: D,
     pages: u64,
     /// Pages of the committed tree that the new one doesn't use. A crash may still need them.
     replaced: Vec<u64>,
 }
 
-impl<D: Disk> Pages for PagedFile<D> {
+impl<D: Disk<Error = Error>> Pages for PagedFile<D> {
     type Error = Error;
 
     fn load(&mut self, page: u64) -> Result<Node> {
@@ -50,7 +51,7 @@ impl<D: Disk> Pages for PagedFile<D> {
             return Err(Error::Corrupt("a page lies outside the file"));
         }
         let mut bytes = vec![0; PAGE];
-        self.disk.read(page * PAGE as u64, &mut bytes)?;
+        self.disk.read(page as usize * PAGE, &mut bytes)?;
         decode(&bytes)
     }
 
@@ -68,11 +69,11 @@ impl Tree {
 }
 
 /// Writes an empty store.
-pub fn format<D: Disk>(disk: &mut D) -> Result<()> {
+pub fn format<D: Disk<Error = Error>>(disk: &mut D) -> Result<()> {
     let tree = Tree { root: 0, pages: FIRST_NODE, entries: 0 };
     disk.write(0, &[0; PAGE])?;
-    disk.write(PAGE as u64, &describe(&tree))?;
-    disk.write(2 * PAGE as u64, &describe(&tree))
+    disk.write(PAGE, &describe(&tree))?;
+    disk.write(2 * PAGE, &describe(&tree))
 }
 
 fn describe(tree: &Tree) -> Vec<u8> {
@@ -91,7 +92,7 @@ impl Store<FileDisk> {
     }
 }
 
-impl<D: Disk> Store<D> {
+impl<D: Disk<Error = Error>> Store<D> {
     pub fn open(mut disk: D) -> Result<Store<D>> {
         // A run that was killed may have switched the selector, and not have synced it.
         disk.sync()?;
@@ -99,7 +100,7 @@ impl<D: Disk> Store<D> {
         disk.read(0, &mut selector)?;
         let selector = selector[0] != 0;
         let mut page = vec![0; PAGE];
-        disk.read(description(selector) * PAGE as u64, &mut page)?;
+        disk.read(description(selector) * PAGE, &mut page)?;
         if &page[..8] != MAGIC {
             return Err(Error::Corrupt("the file is no store"));
         }
@@ -214,18 +215,15 @@ impl<D: Disk> Store<D> {
             return Ok(());
         }
         self.broken = true;
+        let mut written = Vec::new();
         let root = match self.root.take() {
-            Some(child) => self.write_out(child)?,
+            Some(child) => self.lay_out(child, &mut written),
             None => 0,
         };
         let tree = Tree { root, pages: self.file.pages, entries: self.entries };
-        let spare = !self.selector;
-        self.file.disk.write(description(spare) * PAGE as u64, &describe(&tree))?;
-        self.file.disk.sync()?;
-        self.file.disk.write(0, &[spare as u8])?;
-        self.file.disk.sync()?;
+        // Its contract also asks that the committed tree uses none of these pages. `free` sees to that, unproved.
+        self.selector = commit::commit(&mut self.file.disk, self.selector, &written, &describe(&tree))?;
 
-        self.selector = spare;
         self.committed = tree;
         self.root = tree.child();
         self.free.append(&mut self.file.replaced);
@@ -234,16 +232,16 @@ impl<D: Disk> Store<D> {
         Ok(())
     }
 
-    /// Gives each node that has changed a page that the committed tree doesn't use, and writes it there.
-    fn write_out(&mut self, child: Child) -> Result<u64> {
+    /// Gives each node that has changed a page that the committed tree doesn't use, and adds what to write there.
+    fn lay_out(&mut self, child: Child, written: &mut Vec<(usize, Vec<u8>)>) -> u64 {
         let mut node = match child {
-            Child::Stored(page) => return Ok(page),
+            Child::Stored(page) => return page,
             Child::Loaded(node) => *node,
         };
         if let Node::Branch(children) = &mut node {
             for (_, child) in children.iter_mut() {
                 let own = std::mem::replace(child, Child::Stored(0));
-                *child = Child::Stored(self.write_out(own)?);
+                *child = Child::Stored(self.lay_out(own, written));
             }
         }
         let page = match self.free.pop() {
@@ -253,8 +251,8 @@ impl<D: Disk> Store<D> {
                 self.file.pages - 1
             }
         };
-        self.file.disk.write(page * PAGE as u64, &encode(&node))?;
-        Ok(page)
+        written.push((page as usize, encode(&node)));
+        page
     }
 
     fn check(&self) -> Result<()> {
@@ -378,6 +376,6 @@ fn is_below(key: &[u8], high: Option<&[u8]>) -> bool {
     }
 }
 
-fn description(selector: bool) -> u64 {
+fn description(selector: bool) -> usize {
     if selector { 2 } else { 1 }
 }

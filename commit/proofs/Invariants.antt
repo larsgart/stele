@@ -1,0 +1,13 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.commit.crate.given use commit-given
+from Rattle.commit.crate.proofs.States use IsHalfway
+from Rattle.commit.specs.Disk use Bytes
+
+abbrev pub commit {𝓁} : (generics : _) → (ghosts : _) → commit-given {𝓁, _} generics ghosts
+commit generics ghosts = record {
+  loop-page = λ now.
+    IsHalfway now.pages.now ghosts.before now.page-iterator (generics.D-Disk.state now.disk.old)
+    × ((after : Bytes) → generics.D-Disk.allows now.args.disk.old after → generics.D-Disk.allows now.disk.old after);
+}

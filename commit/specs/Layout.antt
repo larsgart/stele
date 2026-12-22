@@ -1,0 +1,56 @@
+-- Where a commit writes, and what a crash may leave of it.
+
+from Rattle.commit.specs.Disk use Bytes, Disk, put
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false, inl, inr, leb, length, ltb, refl, take,
+    true, not, ℕ, ⊤, ◌^◌, ◌&&◌, ◌++◌, ◌+◌, ◌*◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from native.List use get_elem?
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+abbrev pub Pages : Type 0
+Pages = List (ℕ × List ℕ)
+
+abbrev pub flag : Bool → ℕ
+flag false = 0
+flag true = 1
+
+-- The description that this selector doesn't point at.
+abbrev pub spare : Bool → ℕ
+spare false = 2 * 4096
+spare true = 1 * 4096
+
+-- Pages 0, 1 and 2 aren't nodes.
+abbrev pub AreFit : Pages → Type 0
+AreFit [] = ⊤
+AreFit (page ∷ rest) = (3 ≤ page.0) × (page.0 < 2 ^ 50) × (length page.1 ≡ 4096) × AreFit rest
+
+-- This byte isn't in the page that starts there.
+abbrev pub Away : ℕ → ℕ → Type 0
+Away start p = (p < start) ⊎ (start + 4096 ≤ p)
+
+abbrev pub AwayFrom : Pages → ℕ → Type 0
+AwayFrom [] _ = ⊤
+AwayFrom (page ∷ rest) p = Away (page.0 * 4096) p × AwayFrom rest p
+
+abbrev pub lay : Pages → Bytes → Bytes
+lay [] bytes = bytes
+lay (page ∷ rest) bytes = lay rest (put (page.0 * 4096) page.1 bytes)
+
+abbrev pub after_commit : Bool → Pages → List ℕ → Bytes → Bytes
+after_commit selector pages description before =
+    put 0 (flag (not selector) ∷ []) (put (spare selector) description (lay pages before))
+
+-- A crash finds the new file, or the old one: every byte as it was, but for the commit's own pages and the spare
+-- description, which the old selector doesn't point at.
+abbrev pub OldOrNew : Bool → Pages → List ℕ → Bytes → Bytes → Type 0
+OldOrNew selector pages description before after =
+    ((p : ℕ) → Away (spare selector) p → AwayFrom pages p → after p ≡ before p)
+    ⊎ ((p : ℕ) → after p ≡ after_commit selector pages description before p)
+
+-- Nothing is unsynced, and no call has failed.
+pub record IsSettled (selector : Bool) (d : Disk) : Type 0 where
+  pub works : d.works ≡ true
+  pub synced : (p : ℕ) → d.may p ≡ d.view p ∷ []
+  pub selects : d.view 0 ≡ flag selector

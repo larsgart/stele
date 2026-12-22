@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 RATTLE=${RATTLE:-$HOME/.local/opt/rattle}
 source "$RATTLE/env.sh"
 [ -e rattle ] || ln -s "$RATTLE/src/rattle" rattle
-bazel build //tree //store/torture
+bazel build //tree //commit //store/torture
 
 runs=()
 for part in 0 1 2 3 4 5; do

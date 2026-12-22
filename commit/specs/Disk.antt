@@ -1,0 +1,68 @@
+-- What we assume of a disk, by byte. A crash keeps, at each byte on its own, what was last synced there or anything
+-- written there since.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false, inl, inr, leb, length, ltb, refl, take,
+    true, ℕ, ⊤, ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from native.List use get_elem?
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+abbrev pub Bytes : Type 0
+Bytes = ℕ → ℕ
+
+pub record Disk : Type 0 where
+  -- What a read gives.
+  pub view : Bytes
+  -- What a crash may leave.
+  pub may : ℕ → List ℕ
+  -- Whether every write and sync has succeeded. After one that didn't, no later sync settles anything.
+  pub works : Bool
+
+abbrev pub In : ℕ → List ℕ → Type 0
+In _ [] = ⊥
+In x (y ∷ rest) = (x ≡ y) ⊎ In x rest
+
+abbrev pub Leaves : Disk → Bytes → Type 0
+Leaves d after = (p : ℕ) → In (after p) (d.may p)
+
+-- What a read gives, a crash may leave too.
+abbrev pub IsSeen : Disk → Type 0
+IsSeen d = (p : ℕ) → In (d.view p) (d.may p)
+
+-- What these bytes, written from this offset on, put in this place.
+abbrev pub byte_at : ℕ → List ℕ → ℕ → Option ℕ
+byte_at offset bytes p = cond (leb offset p) (get_elem? bytes (p - offset)) None
+
+abbrev pub read : ℕ → ℕ → Bytes → List ℕ
+read _ zero _ = []
+read from (suc count) bytes = bytes from ∷ read (suc from) count bytes
+
+abbrev pub over : Option ℕ → ℕ → ℕ
+over None old = old
+over (Some new) _ = new
+
+abbrev pub more : Option ℕ → List ℕ → List ℕ
+more None old = old
+more (Some new) old = new ∷ old
+
+abbrev pub put : ℕ → List ℕ → Bytes → Bytes
+put offset bytes old p = over (byte_at offset bytes p) (old p)
+
+abbrev pub wrote : ℕ → List ℕ → Disk → Disk
+wrote offset bytes d = record {
+  view = put offset bytes d.view;
+  may = λ p. more (byte_at offset bytes p) (d.may p);
+  works = d.works;
+}
+
+-- A write that failed may have been done or not, as a crash may find while one is under way.
+abbrev pub tore : ℕ → List ℕ → Disk → Disk
+tore offset bytes d = record { view = d.view; may = (wrote offset bytes d).may; works = false }
+
+abbrev pub synced : Disk → Disk
+synced d = record { view = d.view; may = λ p. d.view p ∷ []; works = d.works }
+
+abbrev pub broke : Disk → Disk
+broke d = record { view = d.view; may = d.may; works = false }

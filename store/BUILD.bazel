@@ -1,11 +1,12 @@
 load("@rattle//bazel:rules.bzl", "rattle_library")
 
-# Tested and not proved, but for what it does to the entries of a page, which is in //tree.
+# Tested, not proved. The two parts that are proved are in //tree and //commit.
 rattle_library(
     name = "store",
     proved = False,
     visibility = ["//visibility:public"],
     deps = [
+        "//commit",
         "//tree",
         "@rattle//library/std",
     ],
