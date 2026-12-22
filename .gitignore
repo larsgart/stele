@@ -2,4 +2,4 @@ antt-project.json
 .cache/
 bazel-*
 MODULE.bazel.lock
-/spikes/d0/program/rattle
+rattle

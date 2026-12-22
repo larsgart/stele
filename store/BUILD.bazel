@@ -1,0 +1,9 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# D1 is tested and not proved. D2 and D3 prove it.
+rattle_library(
+    name = "store",
+    proved = False,
+    visibility = ["//visibility:public"],
+    deps = ["@rattle//library/std"],
+)

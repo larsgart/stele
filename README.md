@@ -1,7 +1,8 @@
 # Stele
 
 An embedded, transactional key-value store with indexes, written and verified in
-[Rattle](https://github.com/anthropics/rattle). Research, at its first spike: there is no database here yet.
+[Rattle](https://github.com/anthropics/rattle). Research: the store works and is tested, but only D0's small
+program is proved.
 
 - **Scope:** ordered map, ACID transactions with one writer, secondary indexes. No SQL, no planner, no replication.
 - **Design:** a copy-on-write B+tree whose root is switched by one small write, as in LMDB.
@@ -32,6 +33,19 @@ them) and `proofs/Theorem.antt` (what is promised). The checker reads the rest.
 - **Assumed:** a synced write stays, one byte never tears within itself, a write damages no other byte, and a read gives
   what was last written. No sync has failed since the machine started, and nobody else writes to the file meanwhile.
 - **Not covered:** creating the file, and a program that recovers the value. `recover` is only a definition so far.
+
+## D1
+
+`store/` is the B+tree store: get, put, delete, ordered scans, commit and rollback. **None of it is proved.** `./check.sh`
+builds it and runs 30,000 random histories against a plain map, in about a minute.
+
+- **Tested:** the simulated disk follows D0's assumptions. It cuts commits off at any write or sync, fails syncs, and
+  after a crash keeps any mix of the unsynced bytes. Each time, the store must hold all of the last commit or none of
+  it, and its tree and free pages must be sound.
+- **Creating the file:** it is written under another name, synced, renamed, and then its folder is synced. Crashes during
+  that aren't simulated.
+- **Limits:** a key has at most 512 bytes and a value 1,024. Opening reads the whole tree to find the free pages. Pages
+  have no checksums, and nothing stops two programs from opening the same file, which would damage it.
 
 ## License
 
