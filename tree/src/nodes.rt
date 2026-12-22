@@ -28,24 +28,34 @@ pub trait Pages {
     ghost file: { Self → specs.tree.File };
     /// What a reading may fail with.
     ghost may_fail: { Self-Error → Type 0 };
+    /// How often each page was taken.
+    ghost taken: { Self → ℕ → ℕ };
 
     /// Reads a node.
     fn load(&mut self, page: u64) -> Result<Node, Self::Error>
         ensures reads { (node : _) → result ≡ Ok node → node ≡ file self.old page }
         ensures fails { (error : _) → result ≡ Err error → may_fail error }
-        ensures keeps { file self.new ≡ file self.old };
+        ensures keeps { file self.new ≡ file self.old }
+        ensures untaken { taken self.new ≡ taken self.old };
 
     /// Reads a node, which the new tree won't have in this page any more.
     fn take(&mut self, page: u64) -> Result<Node, Self::Error>
         ensures reads { (node : _) → result ≡ Ok node → node ≡ file self.old page }
         ensures fails { (error : _) → result ≡ Err error → may_fail error }
-        ensures keeps { file self.new ≡ file self.old };
+        ensures keeps { file self.new ≡ file self.old }
+        ensures takes {
+            (node : _) → result ≡ Ok node → (p : ℕ) → taken self.new p ≡ specs.tree.hit page p + taken self.old p
+        };
 }
 
 pub fn take_child<P: Pages>(child: Child, pages: &mut P) -> Result<Node, P::Error>
     ensures reads { (node : _) → result ≡ Ok node → node ≡ specs.tree.node_of (P-Pages.file pages.old) child }
     ensures fails { (error : _) → result ≡ Err error → P-Pages.may_fail error }
     ensures keeps { P-Pages.file pages.new ≡ P-Pages.file pages.old }
+    ensures takes {
+        (node : _) → result ≡ Ok node
+        → (p : ℕ) → P-Pages.taken pages.new p ≡ specs.tree.own_page child p + P-Pages.taken pages.old p
+    }
 {
     match child {
         Child::Stored(page) => pages.take(page),
@@ -67,6 +77,10 @@ pub fn take_at<P: Pages>(children: &mut Vec<(Vec<u8>, Child)>, at: usize, pages:
     }
     ensures fails { (error : _) → result ≡ Err error → P-Pages.may_fail error }
     ensures keeps { P-Pages.file pages.new ≡ P-Pages.file pages.old }
+    ensures takes {
+        (node : _) → result ≡ Ok node → (child : _) → specs.tree.IsAt children.old at child
+        → (p : ℕ) → P-Pages.taken pages.new p ≡ specs.tree.own_page child.1 p + P-Pages.taken pages.old p
+    }
 {
     let child = mem::replace(&mut children[at].1, Child::Stored(0));
     take_child(child, pages)
@@ -83,6 +97,7 @@ pub fn get<P: Pages>(root: &Option<Child>, key: &[u8], pages: &mut P) -> Result<
     }
     ensures fails { (error : _) → result ≡ Err error → P-Pages.may_fail error }
     ensures keeps { P-Pages.file pages.new ≡ P-Pages.file pages.old }
+    ensures untaken { P-Pages.taken pages.new ≡ P-Pages.taken pages.old }
 {
     match root {
         None => Ok(None),
@@ -99,6 +114,7 @@ fn get_child<P: Pages>(child: &Child, key: &[u8], pages: &mut P) -> Result<Optio
     }
     ensures fails { (error : _) → result ≡ Err error → P-Pages.may_fail error }
     ensures keeps { P-Pages.file pages.new ≡ P-Pages.file pages.old }
+    ensures untaken { P-Pages.taken pages.new ≡ P-Pages.taken pages.old }
 {
     match child {
         Child::Stored(page) => {
@@ -118,6 +134,7 @@ fn get_under<P: Pages>(node: &Node, key: &[u8], pages: &mut P) -> Result<Option<
     }
     ensures fails { (error : _) → result ≡ Err error → P-Pages.may_fail error }
     ensures keeps { P-Pages.file pages.new ≡ P-Pages.file pages.old }
+    ensures untaken { P-Pages.taken pages.new ≡ P-Pages.taken pages.old }
 {
     match node {
         Node::Leaf(entries) => Ok(get_leaf(entries, key)),
@@ -142,6 +159,7 @@ fn get_branch<P: Pages>(children: &[(Vec<u8>, Child)], key: &[u8], pages: &mut P
     }
     ensures fails { (error : _) → result ≡ Err error → P-Pages.may_fail error }
     ensures keeps { P-Pages.file pages.new ≡ P-Pages.file pages.old }
+    ensures untaken { P-Pages.taken pages.new ≡ P-Pages.taken pages.old }
 {
     get_child(&children[route(children, key)].1, key, pages)
 }
@@ -173,6 +191,13 @@ pub fn put_root<P: Pages>(
     }
     ensures fails { (error : _) → result ≡ Err error → P-Pages.may_fail error }
     ensures keeps { P-Pages.file pages.new ≡ file }
+    ensures balances {
+        (done : _) → result ≡ Ok done
+        → (now : ℕ) → specs.tree.IsSound file now (specs.tree.node_of file done.0)
+        → (p : ℕ)
+        → specs.tree.uses file now done.0 p + P-Pages.taken pages.new p
+          ≡ specs.tree.root_uses file height root p + P-Pages.taken pages.old p
+    }
 {
     let Some(child) = root else {
         return Ok((single(key, value), true));
@@ -197,6 +222,13 @@ fn grow(halves: Halves) -> Child
     ensures {
         (file : _) (height : ℕ) (entries : _) → specs.tree.Holds file height entries halves.0 halves.1
         → specs.tree.IsNewRoot file height entries result
+    }
+    ensures uses {
+        (file : _) (height : ℕ) (entries : _) → specs.tree.Holds file height entries halves.0 halves.1
+        → (now : ℕ) → specs.tree.IsSound file now (specs.tree.node_of file result)
+        → (p : ℕ)
+        → specs.tree.uses file now result p
+          ≡ specs.tree.under file height halves.0 p + specs.tree.more_uses file height halves.1 p
     }
 {
     let (left, more) = halves;
@@ -228,6 +260,12 @@ fn put_under<P: Pages>(node: Node, key: &[u8], value: &[u8], pages: &mut P) -> R
     }
     ensures fails { (error : _) → result ≡ Err error → P-Pages.may_fail error }
     ensures keeps { P-Pages.file pages.new ≡ file }
+    ensures balances {
+        (done : _) → result ≡ Ok done → (p : ℕ)
+        → specs.tree.under file height done.0.0 p + specs.tree.more_uses file height done.0.1 p
+          + P-Pages.taken pages.new p
+          ≡ specs.tree.under file height node p + P-Pages.taken pages.old p
+    }
 {
     match node {
         Node::Leaf(entries) => Ok(put_leaf(entries, key, value)),
@@ -243,6 +281,9 @@ fn put_leaf(mut entries: Vec<(Vec<u8>, Vec<u8>)>, key: &[u8], value: &[u8]) -> (
         (file : _) → specs.tree.Holds file 0 (specs.map.put key.now value.now entries) result.0.0 result.0.1
     }
     ensures counts { specs.tree.Counts result.1 key.now value.now entries }
+    ensures uses {
+        (file : _) (p : ℕ) → specs.tree.under file 0 result.0.0 p + specs.tree.more_uses file 0 result.0.1 p ≡ 0
+    }
 {
     let is_new = put(&mut entries, key, value);
     (split_leaf(entries), is_new)
@@ -274,6 +315,12 @@ fn put_branch<P: Pages>(
     }
     ensures fails { (error : _) → result ≡ Err error → P-Pages.may_fail error }
     ensures keeps { P-Pages.file pages.new ≡ file }
+    ensures balances {
+        (done : _) → result ≡ Ok done → (p : ℕ)
+        → specs.tree.under file (suc height) done.0.0 p + specs.tree.more_uses file (suc height) done.0.1 p
+          + P-Pages.taken pages.new p
+          ≡ specs.tree.total (λ child. specs.tree.uses file height child p) children + P-Pages.taken pages.old p
+    }
 {
     let is_new = put_child(&mut children, key, value, pages)?;
     Ok((split_branch(children), is_new))
@@ -297,6 +344,11 @@ fn put_child<P: Pages>(
     }
     ensures fails { (error : _) → result ≡ Err error → P-Pages.may_fail error }
     ensures keeps { P-Pages.file pages.new ≡ file }
+    ensures balances {
+        (done : _) → result ≡ Ok done → (p : ℕ)
+        → specs.tree.total (λ child. specs.tree.uses file height child p) children.new + P-Pages.taken pages.new p
+          ≡ specs.tree.total (λ child. specs.tree.uses file height child p) children.old + P-Pages.taken pages.old p
+    }
 {
     let at = route(children, key);
     let child = take_at(children, at, pages)?;
@@ -354,6 +406,9 @@ fn split_leaf(mut entries: Vec<(Vec<u8>, Vec<u8>)>) -> Halves
     requires sound { specs.tree.IsLeaf entries }
     requires roomy { specs.tree.IsRoomy (specs.tree.entry_sizes entries) }
     ensures { (file : _) → specs.tree.Holds file 0 entries result.0 result.1 }
+    ensures uses {
+        (file : _) (p : ℕ) → specs.tree.under file 0 result.0 p + specs.tree.more_uses file 0 result.1 p ≡ 0
+    }
 {
     let (sizes, total) = entry_sizes(&entries);
     if total <= PAGE - 3 {
@@ -371,6 +426,11 @@ fn split_branch(mut children: Vec<(Vec<u8>, Child)>) -> Halves
     requires roomy { specs.tree.IsRoomy (specs.tree.child_sizes children) }
     ensures {
         specs.tree.Holds file (suc height) (specs.tree.gather (specs.tree.inside file height) children) result.0 result.1
+    }
+    ensures uses {
+        (p : ℕ)
+        → specs.tree.under file (suc height) result.0 p + specs.tree.more_uses file (suc height) result.1 p
+          ≡ specs.tree.total (λ child. specs.tree.uses file height child p) children
     }
 {
     let (sizes, total) = child_sizes(&children);

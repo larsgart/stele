@@ -239,3 +239,38 @@ pub record AreMates (file : File) (height : ℕ) (left : Node) (first : Key) (ri
 abbrev pub IsLowerRoot : File → ℕ → Entries → Option Child → Type 0
 IsLowerRoot file height entries root =
     (now : ℕ) × (now ≤ height) × IsRoot file now root × (root_entries file now root ≡ entries)
+
+-- ---- Pages
+
+-- How often this page is used, by what comes above a node, under it, or both.
+abbrev pub hit : ℕ → ℕ → ℕ
+hit page p = cond (eqb page p) 1 0
+
+abbrev pub own_page : Child → ℕ → ℕ
+own_page (Stored page) p = hit page p
+own_page (Loaded _) _ = 0
+
+abbrev pub total : (Child → ℕ) → Children → ℕ
+total _ [] = 0
+total count (child ∷ rest) = count child.1 + total count rest
+
+abbrev pub under : File → ℕ → Node → ℕ → ℕ
+under _ zero _ _ = 0
+under _ (suc _) (Leaf _) _ = 0
+under file (suc height) (Branch children) p =
+    total (λ child. own_page child p + under file height (node_of file child) p) (children_in children)
+
+abbrev pub uses : File → ℕ → Child → ℕ → ℕ
+uses file height child p = own_page child p + under file height (node_of file child) p
+
+abbrev pub root_uses : File → ℕ → Option Child → ℕ → ℕ
+root_uses _ _ None _ = 0
+root_uses file height (Some child) p = uses file height child p
+
+abbrev pub more_uses : File → ℕ → Option (Key × Node) → ℕ → ℕ
+more_uses _ _ None _ = 0
+more_uses file height (Some more) p = under file height more.1 p
+
+abbrev pub left_uses : File → ℕ → Option Node → ℕ → ℕ
+left_uses _ _ None _ = 0
+left_uses file height (Some node) p = under file height node p

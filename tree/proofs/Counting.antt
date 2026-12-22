@@ -1,0 +1,169 @@
+-- How often each page is used, before and after a change.
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set_same, drop_at
+from Rattle.tree.crate.proofs.Filling use fill-emptied
+from Rattle.tree.crate.proofs.Removing use parted
+from Rattle.tree.crate.proofs.Shapes use in-copy, make_branch
+from Rattle.tree.specs.Map use Key, StartsEmpty
+from Rattle.tree.types use
+    Branch, Leaf, Loaded, Stored, nodes-Child as Child, nodes-Node as Node, nodes-Node-Branch-pair-list-view as children_in
+from Rattle.tree.specs.Tree use
+    AreKids, Children, Each, Entries, File, IsBranch, IsSound, TakenAt, bounded, extra, fill, more_uses, node_of, own_page,
+    total, unbounded, under, uses, without
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set, take-append-drop, length-append,
+    take-set_of_le, drop-set_of_lt
+from std.List use append-nil, append_assoc, map
+from std.Path use ap, subst, sym, ◌∙◌
+
+ruleset default_tactic = (auto, append-nil, append_assoc)
+
+abbrev pub kid_uses : File → ℕ → Children → ℕ → ℕ
+kid_uses file height children p = total (λ child. uses file height child p) children
+
+pub total-append :
+    (count : Child → ℕ) (s t : Children) → total count (s ++ t) ≡ total count s + total count t
+total-append _ [] t = omega
+total-append count (child ∷ rest) t = let more = total-append count rest t in omega
+
+pub total-cut :
+    (count : Child → ℕ) (at : ℕ) (children : Children)
+    → total count children ≡ total count (take at children) + total count (drop at children)
+total-cut count at children =
+    sym (ap (total count) (take-append-drop at children)) ∙ total-append count (take at children) (drop at children)
+
+pub total-at :
+    (count : Child → ℕ) (at : ℕ) (children : Children) (child : Key × Child) → get_elem? children at ≡ Some child
+    → total count children ≡ total count (take at children) + (count child.1 + total count (drop (suc at) children))
+total-at count at children child is =
+    total-cut count at children ∙ ap (λ it. total count (take at children) + total count it) (drop_at children at is)
+
+total-unbounded : (count : Child → ℕ) (children : Children) → total count (unbounded children) ≡ total count children
+total-unbounded _ [] = refl
+total-unbounded _ (_ ∷ _) = refl
+
+total-bounded :
+    (count : Child → ℕ) (key : Key) (children : Children) → total count (bounded key children) ≡ total count children
+total-bounded _ _ [] = refl
+total-bounded _ _ (_ ∷ _) = refl
+
+pub branch-uses :
+    (file : File) (height : ℕ) (children : Children) (p : ℕ)
+    → under file (suc height) (make_branch children) p ≡ kid_uses file height children p
+branch-uses file height children p = ap (λ it. kid_uses file height it p) (in-copy children)
+
+pub leaf-uses : (file : File) (height : ℕ) (entries : Entries) (p : ℕ) → under file height (Leaf entries) p ≡ 0
+leaf-uses _ zero _ _ = refl
+leaf-uses _ (suc _) _ _ = refl
+
+extra-uses :
+    (file : File) (height : ℕ) (more : Option (Key × Node)) (p : ℕ)
+    → kid_uses file height (extra more) p ≡ more_uses file height more p
+extra-uses _ _ None _ = refl
+extra-uses file height (Some more) p = omega
+
+-- Another node, and maybe one more, in a child's place.
+pub fill-uses :
+    (file : File) (height at : ℕ) (children : Children) (child : Key × Child) (key : Key) (node : Node)
+    (more : Option (Key × Node)) (p : ℕ) → get_elem? children at ≡ Some child
+    → kid_uses file height (fill children at key node more) p + uses file height child.1 p
+      ≡ kid_uses file height children p + (under file height node p + more_uses file height more p)
+fill-uses file height at children child key node more p is =
+    let count : Child → ℕ = λ child. uses file height child p in
+    let after = drop (suc at) children in
+    let old = total-at count at children child is in
+    let new = total-append count (take at children) ((key, Loaded node) ∷ (extra more ++ after)) in
+    let rest = total-append count (extra more) after in
+    let gained = extra-uses file height more p in
+    omega only (old, new, rest, gained)
+
+-- What `take_at` and then `fill` do to a branch.
+pub refilled-uses :
+    (file : File) (height at : ℕ) (children left new : Children) (taken_out node : Node) (more : Option (Key × Node))
+    (p before after : ℕ) → TakenAt file children at taken_out left
+    → ((child : Key × Child) → get_elem? left at ≡ Some child → new ≡ fill left at child.0 node more)
+    → ((child : Key × Child) → get_elem? children at ≡ Some child → after ≡ own_page child.1 p + before)
+    → kid_uses file height new p + after + under file height taken_out p
+      ≡ kid_uses file height children p + before + (under file height node p + more_uses file height more p)
+refilled-uses file height at children left new taken_out node more p before after (child, is, node-is, left-is) fills takes =
+    let emptied : Key × Child = (child.0, Stored 0) in
+    let there : get_elem? left at ≡ Some emptied =
+      ap (λ it. get_elem? it at) left-is ∙ at_set_same children at emptied (at_bound children at is) in
+    let new-is : new ≡ fill children at child.0 node more =
+      fills emptied there ∙ ap (λ it. fill it at child.0 node more) left-is
+      ∙ fill-emptied children at child.0 emptied node more in
+    let counts = ap (λ it. kid_uses file height it p) new-is in
+    let filled = fill-uses file height at children child child.0 node more p is in
+    let own = ap (λ it. under file height it p) node-is in
+    let took = takes child is in
+    omega only (counts, filled, own, took)
+
+-- And if nothing is put in its place.
+pub closed-uses :
+    (file : File) (height at : ℕ) (children left : Children) (taken_out : Node) (p before after : ℕ)
+    → TakenAt file children at taken_out left
+    → ((child : Key × Child) → get_elem? children at ≡ Some child → after ≡ own_page child.1 p + before)
+    → without at left ≡ without at children
+    → kid_uses file height (without at left) p + after + under file height taken_out p
+      ≡ kid_uses file height children p + before
+closed-uses file height at children left taken_out p before after (child, is, node-is, _) takes same =
+    let count : Child → ℕ = λ child. uses file height child p in
+    let counts = ap (total count) same in
+    let bare = total-unbounded count (take at children ++ drop (suc at) children) in
+    let new = total-append count (take at children) (drop (suc at) children) in
+    let old = total-at count at children child is in
+    let own = ap (λ it. under file height it p) node-is in
+    let took = takes child is in
+    omega only (counts, bare, new, old, own, took)
+
+-- Without the child after this one.
+pub parted-uses :
+    (file : File) (height at : ℕ) (children : Children) (left right : Key × Child) (p : ℕ)
+    → get_elem? children at ≡ Some left → get_elem? children (suc at) ≡ Some right
+    → kid_uses file height (parted at children) p + uses file height right.1 p ≡ kid_uses file height children p
+parted-uses file height at children left right p is next =
+    let count : Child → ℕ = λ child. uses file height child p in
+    let old = total-cut count (suc at) children in
+    let rest = ap (total count) (drop_at children (suc at) next) in
+    let new = total-append count (take (suc at) children) (drop (suc (suc at)) children) in
+    omega only (old, rest, new)
+
+pub merged-uses :
+    (file : File) (height : ℕ) (children more : Children) (first : Key) (p : ℕ)
+    → under file height (make_branch (children ++ bounded first more)) p
+      ≡ under file height (make_branch children) p + under file height (make_branch more) p
+merged-uses _ zero _ _ _ _ = refl
+merged-uses file (suc height) children more first p =
+    let count : Child → ℕ = λ child. uses file height child p in
+    let whole = branch-uses file height (children ++ bounded first more) p in
+    let one = branch-uses file height children p in
+    let other = branch-uses file height more p in
+    let parts = total-append count children (bounded first more) in
+    let same = total-bounded count first more in
+    omega only (whole, one, other, parts, same)
+
+-- ---- A sound tree has one height
+
+pub one-height :
+    (file : File) (height now : ℕ) (node : Node) → IsSound file height node → IsSound file now node → height ≡ now
+one-height _ zero zero _ _ _ = refl
+one-height _ zero (suc _) (Leaf _) _ never = absurd never
+one-height _ zero (suc _) (Branch _) never _ = absurd never
+one-height _ (suc _) zero (Leaf _) never _ = absurd never
+one-height _ (suc _) zero (Branch _) _ never = absurd never
+one-height _ (suc _) (suc _) (Leaf _) never _ = absurd never
+one-height file (suc height) (suc now) (Branch children) (kids, _) (others, _) =
+    ap suc (first (λ node. one-height file height now node) (children_in children) kids.first kids.each others.each)
+  where
+    first :
+        ((node : Node) → IsSound file height node → IsSound file now node → height ≡ now) → (own : Children)
+        → StartsEmpty own → Each (λ child. IsSound file height (node_of file child)) own
+        → Each (λ child. IsSound file now (node_of file child)) own → height ≡ now
+    first _ [] never _ _ = absurd never
+    first below (child ∷ _) _ (sound, _) (too, _) = below (node_of file child.1) sound too
