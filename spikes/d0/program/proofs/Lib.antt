@@ -1,0 +1,216 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+pub mod Disks
+pub mod Effects
+pub mod Sound
+pub mod Steps
+mod Refutations
+mod Theorem
+use Rattle.stele.crate.needs as needs
+from Rattle.stele.crate.proofs.Steps use
+    advance, all_written, are_chosen, expected, finishes, flag_is, its_descriptor, may_begin, offset_is, permits, read_one,
+    second, slot_is_not, tidy_at_the_end, took, was_done
+from Rattle.stele.specs.Protocol use
+    At, Finished, HasFinished, IsNext, Leads, Replacing, clean, durable, filled, finished, fresh, looked, opens, pointed,
+    starts, takes
+from Rattle.std.specs.System.Fs.Clauses use IsRead, IsStart, next, progress
+from Rattle.std.specs.System.Fs.Control use IsOpenBy, IsWriteAt, are_valid
+from Rattle.std.specs.Lemmas.Fs use did_open, did_succeed, ghost_for, means_it, neither_panics, was_ok, within_claim
+from Prim.Native.Nat use suc, ℕ, ◌≤◌
+from RattleDescriptions.Io.Known use Session, after
+from RattleIntegers.Integer use pos
+from Rattle.stele.specs.Layout use flag, offset_of, path, size
+from Rattle.std.specs.System.Fs.Clauses use MayDo
+from std.Bool use Bool, beq, false, not, true
+from native.List use length, length-append, length-replicate
+from RattleGenerated.Prelude use Ok
+from RattleSpecs.SystemCalls use IsAnswer
+from RattleLinuxSignatures.Signatures use named
+from Rattle.stele.specs.Protocol use Knows, Reached
+from Rattle.std.specs.System.Fs.Clauses use if_ok
+from std.Logic use inl, inr
+from std.List use [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+is_true : (b : Bool) → beq b true ≡ true → b ≡ true
+is_true true _ = refl
+is_true false is = absurd (cc only is)
+
+pub replace {𝓁} : needs.replace-needs {𝓁}
+replace = record {
+  stdin_session-input-requires = λ known. record {
+    plain = tt;
+    io = (may_begin,
+        expected (next (progress known.this-call.ends known.io.old)) IsStart (ap suc known.requires.io)
+          λ _ _ is _ so_far. starts is (sym so_far));
+  };
+  stdin_session-input-always = λ _. within_claim (ghost_for Replacing) Replacing (means_it Replacing);
+  read-taken-requires-clause-not_empty = λ _. omega only (length-replicate {A = ℕ} 64 0);
+  read-taken-requires-clause-allowed = λ known.
+      let started = (known.stdin_session-input.ensures.io.0).0 in
+      expected known.stdin_session-input.result _ ((λ i. (sym started i).id) ∙ ap suc known.requires.io)
+        λ call _ is _ so_far.
+          takes (subst (λ size. IsRead 0 size call) (length-replicate {A = ℕ} 64 0) is)
+            ((λ i. (started i).calls) ∙ sym so_far);
+  returns-in_err-taken = λ _. record { plain = tt; io = λ is. absurd (cc only is) };
+  returns-then-taken-lt64 = λ _. record { plain = tt; io = λ is. absurd (cc only is) };
+  open-file-requires = λ known.
+      let options =
+        are_chosen known.new-options.ensures.value known.read.ensures.value known.write.ensures.value
+          known.end-value in
+      let knows = took known.this-call.ends known.io.old known.stdin_session-input.result known.borrow-read-2.new
+        known.requires.io (known.stdin_session-input.ensures.io.0).0 known.read-taken.ensures.reads
+        known.in_ok-taken.is known.if-taken-lt64.is (known.read-taken.ensures.same_length ∙ length-replicate {A = ℕ} 64 0)
+        known.end.ensures.value in
+      let own = known.stdin_session-input.io in
+      record {
+        plain = tt;
+        io = (ap are_valid options, (refl, omega), (may_begin,
+            expected (next (progress known.this-call.ends own)) _
+              (second known.io.old own known.requires.io known.stdin_session-input.ensures.io.1)
+              λ call now is is_now so_far.
+                opens known.borrow-read.new
+                  (knows now is_now)
+                  (sym so_far) (subst (λ it. IsOpenBy it path call) options is)));
+      };
+  open-file-always = λ _. within_claim (ghost_for Replacing) Replacing (means_it Replacing);
+  open-file-allowed = λ _. neither_panics;
+  returns-in_err-file = λ _. record { plain = tt; io = λ is. absurd (cc only is) };
+  prove = λ known.
+      let options =
+        are_chosen known.new-options.ensures.value known.read.ensures.value known.write.ensures.value
+          known.end-value in
+      let knows = took known.this-call.ends known.io.old known.stdin_session-input.result known.borrow-read-2.new
+        known.requires.io (known.stdin_session-input.ensures.io.0).0 known.read-taken.ensures.reads
+        known.in_ok-taken.is known.if-taken-lt64.is (known.read-taken.ensures.same_length ∙ length-replicate {A = ℕ} 64 0)
+        known.end.ensures.value in
+      let own = known.stdin_session-input.io in
+      let start = progress known.this-call.ends own in
+      let did = known.open-file.ensures.io.0 in
+      let file = known.in_ok-file.field-0 in
+      let is_file = did_open (λ error. error) start (IsOpenBy known.borrow-read-3.new path) did known.in_ok-file.is in
+      (subst (λ (it : Session). Knows it.run known.borrow-read.new) is_file knows,
+        (λ i. (sym is_file i).id) ∙ second known.io.old own known.requires.io known.stdin_session-input.ensures.io.1,
+        Reached.opens did.0 (λ i. (is_file i).calls) (subst (λ it. IsOpenBy it path did.0) options did.1)
+          (its_descriptor (after (next start) did.0) file (did.0).result (did.3 ∙ ap if_ok known.in_ok-file.is)));
+  sync_all-requires = λ known. permits known.in_ok-file.field-0 known.prove;
+  returns-in_err-sync_all = λ _. record { plain = tt; io = λ is. absurd (cc only is) };
+  prove-2 = λ known.
+      let did = known.sync_all.ensures.value in
+      advance clean known.in_ok-file.field-0 known.borrow-sync_all.new did.call known.prove did.is did.made
+        (let done = was_done did.call.result did.gives known.in_ok-sync_all.is in (refl, done.0, done.1));
+  read_at-found-requires = λ known. permits known.borrow-sync_all.new known.prove-2;
+  returns-in_err-found = λ _. record { plain = tt; io = λ is. absurd (cc only is) };
+  returns-then-found-lt1 = λ _. record { plain = tt; io = λ is. absurd (cc only is) };
+  prove-3 = λ known.
+      let did = known.read_at-found.ensures.value in
+      let count = known.in_ok-found.field-0 in
+      let answer = was_ok (λ error. error) did.call.result did.gives.1 known.in_ok-found.is in
+      let fits = subst (IsAnswer (named "pread64") did.call) answer did.is.1 in
+      let byte = known.element-selector.value in
+      advance (looked (not known.is_first.result)) known.borrow-sync_all.new known.borrow-read_at.new did.call
+        known.prove-2 did.is did.made
+        (byte,
+          read_one did.call count byte known.borrow-read_at-2.new answer known.if-found-lt1.is
+            known.read_at-found.ensures.same_length fits.0 ((did.gives.0).0).1 known.element-selector.is,
+          ap looked (slot_is_not byte ∙ ap not (sym known.is_first.is)));
+  write_at-filled-requires = λ known.
+      let file = known.borrow-read_at.new in
+      subst
+        (λ offset.
+          MayDo (ghost_for {𝓁} Replacing) file.session (IsWriteAt file.descriptor known.borrow-read.new offset))
+        (offset_is known.is_first.result known.if-is_first.spare (elim known.if-is_first.branch [
+          | inl way ↦ inl (way.if-is_first.is, way.spare-is)
+          | inr way ↦ inr (way.if-is_first.is, way.spare-is)
+        ]))
+        (permits {𝓁} file known.prove-3);
+  returns-in_err-filled = λ _. record { plain = tt; io = λ is. absurd (cc only is) };
+  returns-then-filled-lt64 = λ _. record { plain = tt; io = λ is. absurd (cc only is) };
+  prove-4 = λ known.
+      let did = known.write_at-filled.ensures.value in
+      let file = known.borrow-read_at.new in
+      let answer = was_ok (λ error. error) did.call.result did.gives known.in_ok-filled.is in
+      let is_full = known.read-taken.ensures.same_length ∙ length-replicate {A = ℕ} 64 0 in
+      let is_at =
+        offset_is known.is_first.result known.if-is_first.spare (elim known.if-is_first.branch [
+          | inl way ↦ inl (way.if-is_first.is, way.spare-is)
+          | inr way ↦ inr (way.if-is_first.is, way.spare-is)
+        ]) in
+      advance (filled (not known.is_first.result)) file known.borrow-write_at.new did.call known.prove-3
+        (subst (λ offset. IsWriteAt file.descriptor known.borrow-read.new offset did.call) (sym is_at) did.is) did.made
+        (refl,
+          all_written did.call.result known.in_ok-filled.field-0 answer
+            (omega only (is_full, known.if-filled-lt64.is))
+            (known.write_at-filled.ensures.at_most _ known.in_ok-filled.is));
+  sync_all-2-requires = λ known. permits known.borrow-write_at.new known.prove-4;
+  returns-in_err-sync_all-2 = λ _. record { plain = tt; io = λ is. absurd (cc only is) };
+  prove-5 = λ known.
+      let did = known.sync_all-2.ensures.value in
+      advance (durable (not known.is_first.result)) known.borrow-write_at.new known.borrow-sync_all-2.new did.call known.prove-4 did.is did.made
+        (let done = was_done did.call.result did.gives known.in_ok-sync_all-2.is in (refl, done.0, done.1));
+  write_at-pointed-requires = λ known.
+      let file = known.borrow-sync_all-2.new in
+      subst (λ byte. MayDo (ghost_for {𝓁} Replacing) file.session (IsWriteAt file.descriptor [ byte ] 0))
+        (flag_is known.is_first.result known.if-is_first-2.value (elim known.if-is_first-2.branch [
+          | inl way ↦ inl (way.if-is_first-2.is, way.value-is)
+          | inr way ↦ inr (way.if-is_first-2.is, way.value-is)
+        ]))
+        (permits {𝓁} file known.prove-5);
+  returns-in_err-pointed = λ _. record { plain = tt; io = λ is. absurd (cc only is) };
+  returns-then-pointed-lt1 = λ _. record { plain = tt; io = λ is. absurd (cc only is) };
+  prove-6 = λ known.
+      let did = known.write_at-pointed.ensures.value in
+      let file = known.borrow-sync_all-2.new in
+      let answer = was_ok (λ error. error) did.call.result did.gives known.in_ok-pointed.is in
+      let is_flag =
+        flag_is known.is_first.result known.if-is_first-2.value (elim known.if-is_first-2.branch [
+          | inl way ↦ inl (way.if-is_first-2.is, way.value-is)
+          | inr way ↦ inr (way.if-is_first-2.is, way.value-is)
+        ]) in
+      advance (pointed (not known.is_first.result)) file known.borrow-write_at-2.new did.call known.prove-5
+        (subst (λ byte. IsWriteAt file.descriptor [ byte ] 0 did.call) (sym is_flag) did.is) did.made
+        (refl,
+          all_written {value = [ 0 ]} did.call.result known.in_ok-pointed.field-0 answer
+            known.if-pointed-lt1.is
+            (known.write_at-pointed.ensures.at_most _ known.in_ok-pointed.is));
+  sync_all-3-requires = λ known. permits known.borrow-write_at-2.new known.prove-6;
+  returns-in_err-sync_all-3 = λ _. record { plain = tt; io = λ is. absurd (cc only is) };
+  prove-7 = λ known.
+      let did = known.sync_all-3.ensures.value in
+      advance (finished (not known.is_first.result)) known.borrow-write_at-2.new known.borrow-sync_all-3.new did.call known.prove-6 did.is did.made
+        (let done = was_done did.call.result did.gives known.in_ok-sync_all-3.is in (refl, done.0, done.1));
+  returns = λ known.
+      let own = known.stdin_session-input.io in
+      let did = known.open-file.ensures.io.0 in
+      let is_file =
+        did_open (λ error. error) (progress known.this-call.ends own) (IsOpenBy known.borrow-read-3.new path) did
+          known.in_ok-file.is in
+      let same : known.borrow-sync_all-3.new.session.run ≡ known.this-call.ends =
+        (λ i. (sym known.sync_all-3.ensures.value.made.is i).session.run)
+        ∙ (λ i. (sym known.write_at-pointed.ensures.value.made.is i).session.run)
+        ∙ (λ i. (sym known.sync_all-2.ensures.value.made.is i).session.run)
+        ∙ (λ i. (sym known.write_at-filled.ensures.value.made.is i).session.run)
+        ∙ (λ i. (sym known.read_at-found.ensures.value.made.is i).session.run)
+        ∙ (λ i. (sym known.sync_all.ensures.value.made.is i).session.run)
+        ∙ λ i. (sym is_file i).run in
+      let (call, is, ended, _) = known.close.ensures.value in
+      record {
+        plain = tt;
+        io = λ _. finishes {𝓁} known.this-call.ends known.borrow-sync_all-3.new call known.prove-7 same is ended;
+      };
+}
+
+pub main {𝓁} : needs.main-needs {𝓁}
+main = record {
+  replace-requires = λ _. record { plain = tt; io = refl };
+  replace-always = λ _ _ kept. kept;
+  returns = λ known log ended. record {
+    plain = tt;
+    io = λ status. elim known.after-match-replace.branch [
+      | inl way ↦
+          known.replace.ensures.io (way.in-Ok.is ∙ ap Ok (is_true way.in-Ok.field-0 way.if-replace-eq.is)) log ended.may_be
+            (tidy_at_the_end Replacing log ended.is_kept)
+      | inr way ↦ absurd (cc only (way.value-is, status))
+    ];
+  };
+}

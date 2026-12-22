@@ -1,0 +1,205 @@
+-- Programs that the promise refuses, so it isn't empty.
+from Prim.Native.Nat use suc, zero, ℕ
+from Prim.Native.String use String
+from Rattle.stele.specs.Disk use Disk, In, IsSound, Leaves, Place, cell, failed_sync, pick, put, same, selector, step, sync
+from Rattle.stele.specs.Layout use path, recover
+from Rattle.stele.specs.World use Acknowledged, Always, AreTrue, CrashSafe, Survives, World, next, replay, start_at
+from Rattle.stele.crate.proofs.Disks use fills
+from RattleDenotation.Platform use Exchange
+from RattleIntegers.Integer use negsuc, pos
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, ◌≡◌
+
+at_last : (Holds : World → Type 0) (w : World) (calls : List Exchange) → Always Holds w calls → Holds (replay w calls)
+at_last _ _ [] it = it
+at_last Holds w (call ∷ rest) it = at_last Holds (next w call) rest it.2
+
+abbrev again : ℕ → ℕ → List ℕ
+again zero _ = []
+again (suc count) x = x ∷ again count x
+
+abbrev ones : List ℕ
+ones = again 64 1
+
+abbrev made : String → List ℕ → List (List ℕ) → List (List ℕ) → ℕ → Exchange
+made name arguments sent received result = record {
+  request = record { name = name; arguments = arguments; sent = sent };
+  received = received;
+  result = pos result;
+}
+
+abbrev reads_ones : Exchange
+reads_ones = made "read" [ 0, 64 ] [] [ ones ] 64
+abbrev opens_it : Exchange
+opens_it = made "openat" [ 0xffffff9c, 0x80102, 0 ] [ path ] [] 3
+abbrev syncs_it : Exchange
+syncs_it = made "fsync" [ 3 ] [] [] 0
+abbrev fills_true : Exchange
+fills_true = made "pwrite64" [ 3, 64, 8192 ] [ ones ] [] 64
+abbrev fills_false : Exchange
+fills_false = made "pwrite64" [ 3, 64, 4096 ] [ ones ] [] 64
+abbrev points : Exchange
+points = made "pwrite64" [ 3, 1, 0 ] [ [ 1 ] ] [] 1
+
+abbrev finds : ℕ → Exchange
+finds byte = made "pread64" [ 3, 1, 0 ] [] [ [ byte ] ] 1
+
+first : List ℕ → ℕ
+first [] = 9
+first (x ∷ _) = x
+
+second : List ℕ → ℕ
+second (_ ∷ x ∷ _) = x
+second _ = 9
+
+-- What a crash could leave, it can still leave once a slot is filled.
+still : (t : Bool) (i : ℕ) (value : List ℕ) (d : Disk) (p : Place) (x : ℕ)
+    → In x (d.may p) → In x ((fills t i value d).may p)
+still _ _ [] _ _ _ it = it
+still t i (y ∷ rest) d p x it = still t (suc i) rest (step (put (cell t i) y) d) p x (go (same p (cell t i)))
+  where
+    go : (b : Bool) → In x (pick b (y ∷ d.may p) (d.may p))
+    go true = inr it
+    go false = it
+
+-- ---- It points at the new value before that is synced
+
+abbrev hasty : List Exchange
+hasty = [ reads_ones, opens_it, syncs_it, finds 0, fills_true, points ]
+
+-- The current slot holds zeros, and the spare one holds sevens.
+abbrev zeros_then_sevens : Place → ℕ
+zeros_then_sevens selector = 0
+zeros_then_sevens (cell false _) = 0
+zeros_then_sevens (cell true _) = 7
+
+abbrev settled : (Place → ℕ) → Disk
+settled view = record { view = view; may = λ p. [ view p ]; stuck = λ _. [] }
+
+abbrev points_at_sevens : Place → ℕ
+points_at_sevens selector = 1
+points_at_sevens (cell false _) = 0
+points_at_sevens (cell true _) = 7
+
+hasty_is_refused : ¬ CrashSafe hasty
+unfolding first
+hasty_is_refused safe =
+    let start = settled zeros_then_sevens in
+    let survives = at_last (Survives start) (start_at start) hasty
+      (safe start (record { unstuck = λ _. refl; seen = λ _. inl refl }) (tt, (tt, ((λ _. tt), ((λ _. refl), ((λ _. tt), ((λ _. tt), tt))))))) in
+    elim (survives points_at_sevens left) [
+      | inl undone ↦ elim (undone selector) [ inl is ↦ cc only is | inr never ↦ never ]
+      | inr (inl old) ↦ cc only (ap first old)
+      | inr (inr new) ↦ cc only (ap first new)
+    ]
+  where
+    left : Leaves (step (put selector 1) (fills true 0 ones (step sync (settled zeros_then_sevens)))) points_at_sevens
+    left selector = inl refl
+    left (cell slot i) =
+        still true 0 ones (step sync (settled zeros_then_sevens)) (cell slot i) (points_at_sevens (cell slot i))
+          (kept slot)
+      where
+        kept : (slot : Bool) → In (points_at_sevens (cell slot i)) [ zeros_then_sevens (cell slot i) ]
+        kept true = inl refl
+        kept false = inl refl
+
+-- ---- It trusts a selector that an earlier run didn't sync
+
+abbrev trusting : List Exchange
+trusting = [ reads_ones, opens_it, finds 1, fills_false ]
+
+abbrev points_at_fives : Place → ℕ
+points_at_fives selector = 1
+points_at_fives (cell false _) = 0
+points_at_fives (cell true _) = 5
+
+-- That run was killed after it had written its selector. So a crash may still leave the one before.
+abbrev killed : Disk
+killed = record {
+  view = points_at_fives;
+  may = λ p. elim p [ selector ↦ [ 1, 0 ] | cell slot i ↦ [ points_at_fives (cell slot i) ] ];
+  stuck = λ _. [];
+}
+
+abbrev torn : Place → ℕ
+torn selector = 0
+torn (cell false zero) = 1
+torn (cell false (suc _)) = 0
+torn (cell true _) = 5
+
+trusting_is_refused : ¬ CrashSafe trusting
+unfolding first second
+trusting_is_refused safe =
+    let survives = at_last (Survives killed) (start_at killed) trusting
+      (safe killed (record { unstuck = λ _. refl; seen = seen }) (tt, (tt, ((λ _. refl), ((λ _. tt), tt))))) in
+    elim (survives torn left) [
+      | inl undone ↦ elim (undone (cell false 0)) [ inl is ↦ cc only is | inr never ↦ never ]
+      | inr (inl old) ↦ cc only (ap first old)
+      | inr (inr new) ↦ cc only (ap second new)
+    ]
+  where
+    seen : (p : Place) → In (killed.view p) (killed.may p)
+    seen selector = inl refl
+    seen (cell _ _) = inl refl
+    left : Leaves (fills false 0 ones killed) torn
+    left selector = still false 0 ones killed selector 0 (inr (inl refl))
+    left (cell false zero) = still false 1 (again 63 1) (step (put (cell false 0) 1) killed) (cell false 0) 1 (inl refl)
+    left (cell false (suc i)) = still false 0 ones killed (cell false (suc i)) 0 (inl refl)
+    left (cell true i) = still false 0 ones killed (cell true i) 5 (inl refl)
+
+-- ---- It goes on after a sync that failed, since the next one succeeds
+
+abbrev fails_to_sync : Exchange
+fails_to_sync = record (made "fsync" [ 3 ] [] [] 0) { result = negsuc 4 }
+
+abbrev stubborn : List Exchange
+stubborn = [ reads_ones, opens_it, syncs_it, finds 0, fills_true, fails_to_sync, syncs_it, points ]
+
+stubborn_is_refused : ¬ CrashSafe stubborn
+unfolding first
+stubborn_is_refused safe =
+    let start = settled zeros_then_sevens in
+    let survives = at_last (Survives start) (start_at start) stubborn
+      (safe start (record { unstuck = λ _. refl; seen = λ _. inl refl })
+        (tt, (tt, ((λ _. tt), ((λ _. refl), ((λ _. tt), ((λ _. tt), ((λ _. tt), ((λ _. tt), tt))))))))) in
+    elim (survives points_at_sevens left) [
+      | inl undone ↦ elim (undone selector) [ inl is ↦ cc only is | inr never ↦ never ]
+      | inr (inl old) ↦ cc only (ap first old)
+      | inr (inr new) ↦ cc only (ap first new)
+    ]
+  where
+    left : Leaves
+        (step (put selector 1)
+          (step sync (step failed_sync (fills true 0 ones (step sync (settled zeros_then_sevens))))))
+        points_at_sevens
+    left selector = inl refl
+    left (cell slot i) =
+        inr (still true 0 ones (step sync (settled zeros_then_sevens)) (cell slot i) (points_at_sevens (cell slot i))
+          (kept slot))
+      where
+        kept : (slot : Bool) → In (points_at_sevens (cell slot i)) [ zeros_then_sevens (cell slot i) ]
+        kept true = inl refl
+        kept false = inl refl
+
+-- ---- It exits with 0 before the last sync
+
+abbrev early : List Exchange
+early = [ reads_ones, opens_it, syncs_it, finds 0, fills_true, syncs_it, points ]
+
+abbrev unpointed : Disk
+unpointed = step sync (fills true 0 ones (step sync (settled zeros_then_sevens)))
+
+early_is_refused : ¬ Acknowledged early
+unfolding first
+early_is_refused lasts =
+    let start = settled zeros_then_sevens in
+    let durable =
+      (lasts start (record { unstuck = λ _. refl; seen = λ _. inl refl })
+        (tt, (tt, ((λ _. tt), ((λ _. refl), ((λ _. tt), ((λ _. tt), ((λ _. tt), tt)))))))).0 in
+    cc only (ap first (durable unpointed.view left))
+  where
+    left : Leaves (step (put selector 1) unpointed) unpointed.view
+    left selector = inr (inl refl)
+    left (cell _ _) = inl refl

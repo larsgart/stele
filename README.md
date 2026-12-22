@@ -20,16 +20,18 @@ Rattle is pinned at `3237c1496bb7566637d2bacf51c67d8c984d4e56`, a research previ
 
 ## D0
 
-`spikes/d0/check.sh` checks the model. To trust the result, read `Disk.antt` (what we assume of disks),
-`Protocol.antt` (what is done) and `Claim.antt` (what is promised). The checker reads the rest.
+`spikes/d0/program` replaces a 64-byte value in a file. `spikes/d0/check.sh` verifies it and runs it. To trust the
+result, read `src/main.rt`, `specs/{Disk,Layout,World}.antt` (what we assume of disks, and what system calls do to
+them) and `proofs/Theorem.antt` (what is promised). The checker reads the rest.
 
-- **Proved, of the protocol:** at any crash, also after a failed sync, recovery finds the old value or the new one.
-  Once a commit ends, it finds the new one. This holds again after each commit and restart.
-- **Refuted, in `Refutations.antt`:** pointing at a value before it is synced, going on after a failed sync, and
-  acknowledging before the last sync.
-- **Assumed:** a synced write stays, one place never tears within itself, and a write damages no other place.
-- **Not done:** the Rattle program, and the proof that its system calls are this protocol. Until then this is a theorem
-  about a design, not about software.
+- **Proved, of the program:** at any crash, before, during or after any of its system calls, recovery finds the old
+  value or the new one. If a run was killed earlier, what it hadn't synced may be lost too, as if the crash had come
+  before this run. Once the program exits with 0, recovery finds the new value.
+- **Refuted, in `proofs/Refutations.antt`:** pointing at a value before it is synced, going on after a failed sync,
+  exiting with 0 before the last sync, and not syncing first, in case an earlier run was killed.
+- **Assumed:** a synced write stays, one byte never tears within itself, a write damages no other byte, and a read gives
+  what was last written. No sync has failed since the machine started, and nobody else writes to the file meanwhile.
+- **Not covered:** creating the file, and a program that recovers the value. `recover` is only a definition so far.
 
 ## License
 

@@ -1,0 +1,168 @@
+-- What a program's system calls do to the disk, and so what a crash may leave. This file is trusted.
+--
+-- It replays a trace, call by call. Any call that it doesn't know loses the file, and then nothing is promised.
+from Prim.Native.Nat use ℕ, suc, zero
+from Rattle.stele.specs.Disk use Disk, IsSound, Leaves, Op, Place, failed_sync, run, selector, step, sync
+from Rattle.stele.specs.Layout use path, places, recover, unsure
+from Rattle.std.specs.System.Io use bytes_read, count_of
+from RattleDenotation.Platform use Exchange
+from RattleGuarantees.Calls use is_named
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from native.Bool use eqb
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+pub data File : Type 0 where
+  unopened : Disk → File
+  opened : (descriptor : ℕ) → Disk → File
+  closed : Disk → File
+  lost : File
+
+pub record World : Type 0 where
+  -- What it has read from standard input.
+  pub input : List ℕ
+  pub file : File
+
+abbrev pub same_list : List ℕ → List ℕ → Bool
+same_list [] [] = true
+same_list (x ∷ xs) (y ∷ ys) = eqb x y && same_list xs ys
+same_list _ _ = false
+
+abbrev pub is_the_file : List (List ℕ) → Bool
+is_the_file [ name ] = same_list name path
+is_the_file _ = false
+
+abbrev pub after_open : Disk → ℤ → File
+after_open d (pos descriptor) = opened descriptor d
+after_open d (negsuc _) = unopened d
+
+abbrev pub after_sync : ℤ → Disk → Disk
+after_sync (pos _) d = step sync d
+after_sync (negsuc _) d = step failed_sync d
+
+-- A write of fewer bytes than asked may still have written any of them.
+abbrev pub after_write : (is_whole : Bool) → List Op → Disk → Disk
+after_write true ops d = run ops d
+after_write false ops d = run (unsure ops) d
+
+abbrev pub is_whole : ℤ → (bytes : List ℕ) → Bool
+is_whole (pos count) bytes = eqb count (length bytes)
+is_whole (negsuc _) _ = false
+
+abbrev pub if_known : Option (List Op) → (List Op → File) → File
+if_known (some ops) next = next ops
+if_known none _ = lost
+
+abbrev pub writes : (descriptor : ℕ) → Disk → (arguments : List ℕ) (sent : List (List ℕ)) → ℤ → File
+writes fd d [ own, _, offset ] [ bytes ] result =
+    cond (eqb own fd)
+      (if_known (places offset bytes) λ ops. opened fd (after_write (is_whole result bytes) ops d))
+      lost
+writes _ _ _ _ _ = lost
+
+abbrev pub syncs : (descriptor : ℕ) → Disk → (arguments : List ℕ) → ℤ → File
+syncs fd d [ own ] result = cond (eqb own fd) (opened fd (after_sync result d)) lost
+syncs _ _ _ _ = lost
+
+abbrev pub closes : (descriptor : ℕ) → Disk → (arguments : List ℕ) → File
+closes fd d [ own ] = cond (eqb own fd) (closed d) (opened fd d)
+closes _ _ _ = lost
+
+-- Read and write, neither creating nor emptying the file.
+abbrev pub opens : Disk → (arguments : List ℕ) (sent : List (List ℕ)) → ℤ → File
+opens d [ directory, flags, _ ] sent result =
+    cond (eqb directory 0xffffff9c && (eqb flags 0x80102 && is_the_file sent)) (after_open d result) lost
+opens _ _ _ _ = lost
+
+abbrev pub is_quiet : Exchange → Bool
+is_quiet call =
+    cond (is_named "" call.request.name) true
+      (cond (is_named "read" call.request.name) true (is_named "pread64" call.request.name))
+
+abbrev pub next_file : File → Exchange → File
+next_file lost _ = lost
+next_file (unopened d) call =
+    cond (is_quiet call) (unopened d)
+      (cond (is_named "openat" call.request.name) (opens d call.request.arguments call.request.sent call.result) lost)
+next_file (closed d) call = cond (is_quiet call) (closed d) lost
+next_file (opened fd d) call =
+    cond (is_quiet call) (opened fd d) (
+      cond (is_named "pwrite64" call.request.name)
+        (writes fd d call.request.arguments call.request.sent call.result) (
+      cond (is_named "fsync" call.request.name) (syncs fd d call.request.arguments call.result) (
+      cond (is_named "close" call.request.name) (closes fd d call.request.arguments) lost)))
+
+abbrev pub is_input : (arguments : List ℕ) → Bool
+is_input [ zero, _ ] = true
+is_input _ = false
+
+abbrev pub next_input : List ℕ → Exchange → List ℕ
+next_input input call =
+    cond (is_named "read" call.request.name && is_input call.request.arguments) (input ++ bytes_read call) input
+
+abbrev pub next : World → Exchange → World
+next w call = record { input = next_input w.input call; file = next_file w.file call }
+
+abbrev pub replay : World → List Exchange → World
+replay w [] = w
+replay w (call ∷ rest) = replay (next w call) rest
+
+abbrev pub start_at : Disk → World
+start_at d = record { input = []; file = unopened d }
+
+-- ---- What it read from the file
+
+abbrev pub shown : Disk → (arguments : List ℕ) → List ℕ → Type 0
+shown d [ _, _, zero ] (byte ∷ _) = byte ≡ d.view selector
+shown _ _ _ = Unit {0}
+
+-- The kernel answers a read of the selector with what was last written there.
+abbrev pub ReadsTruly : File → Exchange → Type 0
+ReadsTruly (opened fd d) call =
+    is_named "pread64" call.request.name ≡ true → shown d call.request.arguments (bytes_read call)
+ReadsTruly _ _ = Unit {0}
+
+abbrev pub AreTrue : World → List Exchange → Type 0
+AreTrue _ [] = Unit {0}
+AreTrue w (call ∷ rest) = ReadsTruly w.file call × AreTrue (next w call) rest
+
+-- ---- What a crash leaves
+
+abbrev pub MayLeave : File → (after : Place → ℕ) → Type 0
+MayLeave (unopened d) after = Leaves d after
+MayLeave (opened _ d) after = Leaves d after
+MayLeave (closed d) after = Leaves d after
+MayLeave lost _ = Unit {0}
+
+-- The old value or the new one. Or else the crash undid writes that weren't synced when this program started.
+abbrev pub Survives : (start : Disk) → World → Type 0
+Survives start w =
+    (after : Place → ℕ) → MayLeave w.file after
+    → Leaves start after ⊎ ((recover after ≡ recover start.view) ⊎ (recover after ≡ w.input))
+
+abbrev pub Durable : World → Type 0
+Durable w = (after : Place → ℕ) → MayLeave w.file after → recover after ≡ w.input
+
+-- A crash during a call leaves what it could if that call had failed, with `EINTR`.
+abbrev pub cut_short : Exchange → Exchange
+cut_short call = record call { result = negsuc 3; received = [] }
+
+abbrev pub Always : (World → Type 0) → World → List Exchange → Type 0
+Always Holds w [] = Holds w
+Always Holds w (call ∷ rest) = Holds w × Holds (next w (cut_short call)) × Always Holds (next w call) rest
+
+-- The whole promise, of a program's system calls: whatever sound disk it starts with, every crash before, during,
+-- between and after them is survived.
+abbrev pub CrashSafe : List Exchange → Type 0
+CrashSafe calls =
+    (start : Disk) → IsSound start → AreTrue (start_at start) calls → Always (Survives start) (start_at start) calls
+
+-- And of those of one that exits with 0: the new value is there to stay.
+abbrev pub Acknowledged : List Exchange → Type 0
+Acknowledged calls =
+    (start : Disk) → IsSound start → AreTrue (start_at start) calls
+    → Durable (replay (start_at start) calls) × (length (replay (start_at start) calls).input ≡ 64)

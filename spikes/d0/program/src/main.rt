@@ -1,0 +1,71 @@
+//! Replaces the 64-byte value in the file `value` with the one on standard input, atomically: a crash at any
+//! moment leaves the old value or the new one. It exits with 0 only once the new one is durable.
+//!
+//! The file has a selector byte at 0, and slots at 4096 and 8192. `truncate -s 12288 value` makes one of zeros.
+
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use std::fs::OpenOptions;
+use std::fs::logged::Logged;
+use std::io;
+
+fn replace() -> io::Result<bool>
+    requires io { length io.old ≡ 0 }
+    always io { specs.Kept specs.Replacing io.log }
+    ensures io { result ≡ Ok true → specs.Finished this-call.ends }
+{
+    let mut input = io::stdin_session();
+    let mut value = [0; 64];
+    let taken = input.read(&mut value)?;
+    if taken < 64 {
+        return Ok(false);
+    }
+    input.end();
+
+    let mut options = OpenOptions::new();
+    options.read(true).write(true);
+    let mut file = options.open("value")?;
+    prove! { specs.At value specs.fresh file };
+    // An earlier run may have been killed before its last sync.
+    Logged::sync_all(&mut file)?;
+    prove! { specs.At value specs.clean file };
+
+    let mut selector = [0; 1];
+    let found = Logged::read_at(&mut file, &mut selector, 0)?;
+    if found < 1 {
+        return Ok(false);
+    }
+    let is_first = selector[0] == 0;
+    prove! { specs.At value (specs.looked (not is_first)) file };
+    let spare = if is_first { 8192 } else { 4096 };
+    let filled = Logged::write_at(&mut file, &value, spare)?;
+    if filled < 64 {
+        return Ok(false);
+    }
+    prove! { specs.At value (specs.filled (not is_first)) file };
+    Logged::sync_all(&mut file)?;
+    prove! { specs.At value (specs.durable (not is_first)) file };
+
+    let flag = [if is_first { 1 } else { 0 }];
+    let pointed = Logged::write_at(&mut file, &flag, 0)?;
+    if pointed < 1 {
+        return Ok(false);
+    }
+    prove! { specs.At value (specs.pointed (not is_first)) file };
+    Logged::sync_all(&mut file)?;
+    prove! { specs.At value (specs.finished (not is_first)) file };
+    let _ = file.close();
+    Ok(true)
+}
+
+#[never_panics]
+fn main() -> u8
+    always io { specs.Kept specs.Replacing io.log }
+    ensures io { result ≡ 0 → specs.HasFinished io.log }
+{
+    match replace() {
+        Ok(true) => 0,
+        _ => 1,
+    }
+}

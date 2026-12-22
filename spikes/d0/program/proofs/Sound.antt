@@ -1,0 +1,605 @@
+-- Whatever follows the protocol survives every crash.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
+from Rattle.stele.specs.Disk use Disk, IsSound, Leaves, Place
+from Rattle.stele.specs.Layout use path, recover, size
+from Rattle.stele.specs.Protocol use
+    Given, HasFinished, IsNext, Leads, Phase, Reached, Replacing, Wants, clean, closes, durable, filled, finished, fresh,
+    goes_on, looked, pointed, starts, takes, works
+use Rattle.stele.specs.Protocol as Protocol
+from Rattle.stele.specs.World use
+    Acknowledged, Always, AreTrue, CrashSafe, Durable, File, MayLeave, ReadsTruly, Survives, World, after_open, cut_short, is_input, is_quiet, lost,
+    next, next_file, next_input, opened, replay, start_at
+use Rattle.stele.specs.World as W
+from Rattle.stele.crate.proofs.Disks use Safe, disk_in, is-durable
+from Rattle.stele.crate.proofs.Effects use Effect, IsCurrent, asking, effect, eqb-self, stays_quiet
+from Rattle.std.specs.System.Files use
+    Naming, Stage, are_here, as_a_stream, by_descriptor, by_path, is_on, is_standard, misused, naming, next_stage, no_file, open_as, over, stage_in, standard, stage_from, unlisted, unopened, without_opening
+from Rattle.std.specs.System.Fs.Clauses use IsClose, IsOpenWith, IsRead, IsStart
+from Rattle.std.specs.System.Io use bytes_read
+from Rattle.std.specs.Lemmas.Files use stage_after
+from RattleDenotation.Platform use Exchange, SystemRequest
+from RattleDescriptions.Io.Sessions use Log, a_start, all_calls, history, is_start, no_calls, then_call
+from RattleGuarantees.Calls use is_named
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from native.Bool use eqb
+from native.List use length, length-append
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Lists that grow at the end
+
+first_of : List Exchange → List Exchange
+first_of [] = []
+first_of (x ∷ []) = []
+first_of (x ∷ y ∷ rest) = x ∷ first_of (y ∷ rest)
+
+last_of : Exchange → List Exchange → Exchange
+last_of other [] = other
+last_of _ (x ∷ rest) = last_of x rest
+
+first-is : (xs : List Exchange) (a : Exchange) → first_of (xs ++ [ a ]) ≡ xs
+unfolding first_of
+first-is [] _ = refl
+first-is (x ∷ []) _ = refl
+first-is (x ∷ y ∷ rest) a = ap (λ it. x ∷ it) (first-is (y ∷ rest) a)
+
+last-is : (other : Exchange) (xs : List Exchange) (a : Exchange) → last_of other (xs ++ [ a ]) ≡ a
+unfolding last_of
+last-is _ [] _ = refl
+last-is _ (x ∷ rest) a = last-is x rest a
+
+same_first : (xs ys : List Exchange) (a b : Exchange) → xs ++ [ a ] ≡ ys ++ [ b ] → xs ≡ ys
+same_first xs ys a b is = sym (first-is xs a) ∙ ap first_of is ∙ first-is ys b
+
+same_last : (xs ys : List Exchange) (a b : Exchange) → xs ++ [ a ] ≡ ys ++ [ b ] → a ≡ b
+same_last xs ys a b is = sym (last-is a xs a) ∙ ap (last_of a) is ∙ last-is a ys b
+
+replay-more : (w : World) (calls : List Exchange) (call : Exchange)
+    → replay w (calls ++ [ call ]) ≡ next (replay w calls) call
+replay-more _ [] _ = refl
+replay-more w (one ∷ rest) call = replay-more (next w one) rest call
+
+true-before : (w : World) (calls : List Exchange) (call : Exchange)
+    → AreTrue w (calls ++ [ call ]) → AreTrue w calls × ReadsTruly (replay w calls).file call
+true-before _ [] _ it = (tt, it.0)
+true-before w (one ∷ rest) call it =
+    let later = true-before (next w one) rest call it.1 in ((it.0, later.0), later.1)
+
+always-more : (Holds : World → Type 0) (w : World) (calls : List Exchange) (call : Exchange)
+    → Always Holds w calls
+    → Holds (next (replay w calls) (cut_short call))
+    → Holds (next (replay w calls) call)
+    → Always Holds w (calls ++ [ call ])
+always-more _ _ [] _ so_far cut now = (so_far, cut, now)
+always-more Holds w (one ∷ rest) call so_far cut now =
+    (so_far.0, so_far.1, always-more Holds (next w one) rest call so_far.2 cut now)
+
+-- ---- Phases
+
+not_empty : {value : List ℕ} {fd : ℕ} {calls : List Exchange} {phase : Phase}
+    → Reached value fd calls phase → ¬ ([] ≡ calls)
+not_empty (Protocol.opens {calls = calls} call is _ _) none = absurd (omega only (ap length is, ap length none))
+not_empty (goes_on {calls = calls} earlier call _ is _ _ _) none =
+    absurd (omega only (ap length is, ap length none, length-append earlier [ call ]))
+
+value-is : {one other : List ℕ} {calls : List Exchange} → Given one calls → Given other calls → one ≡ other
+value-is (a, is_a, reads_a, _) (b, is_b, reads_b, _) =
+    sym reads_a ∙ ap bytes_read (same_last [ a_start ] [ a_start ] a b (is_a ∙ sym is_b)) ∙ reads_b
+
+long : {value : List ℕ} {calls : List Exchange} → Given value calls → length calls ≡ 2
+long (_, is, _, _) = sym (ap length is)
+
+-- No phase asks for these.
+wants_named : {value : List ℕ} {fd : ℕ} (phase : Phase) (call : Exchange)
+    → Wants value fd phase call → is_named "close" call.request.name ≡ false
+wants_named fresh _ is = ap (λ (it : SystemRequest). is_named "close" it.name) is.0
+wants_named clean _ is = ap (λ (it : SystemRequest). is_named "close" it.name) is.0
+wants_named (looked _) _ is = ap (λ (it : SystemRequest). is_named "close" it.name) is.0
+wants_named (filled _) _ is = ap (λ (it : SystemRequest). is_named "close" it.name) is.0
+wants_named (durable _) _ is = ap (λ (it : SystemRequest). is_named "close" it.name) is.0
+wants_named (pointed _) _ is = ap (λ (it : SystemRequest). is_named "close" it.name) is.0
+wants_named (finished _) _ never = absurd never
+
+not_opening : {value : List ℕ} {fd : ℕ} (phase : Phase) (call : Exchange)
+    → Wants value fd phase call → is_named "openat" call.request.name ≡ false
+not_opening fresh _ is = ap (λ (it : SystemRequest). is_named "openat" it.name) is.0
+not_opening clean _ is = ap (λ (it : SystemRequest). is_named "openat" it.name) is.0
+not_opening (looked _) _ is = ap (λ (it : SystemRequest). is_named "openat" it.name) is.0
+not_opening (filled _) _ is = ap (λ (it : SystemRequest). is_named "openat" it.name) is.0
+not_opening (durable _) _ is = ap (λ (it : SystemRequest). is_named "openat" it.name) is.0
+not_opening (pointed _) _ is = ap (λ (it : SystemRequest). is_named "openat" it.name) is.0
+not_opening (finished _) _ never = absurd never
+
+no_input : {value : List ℕ} {fd : ℕ} (phase : Phase) (call : Exchange)
+    → Wants value fd phase call → is_named "read" call.request.name ≡ false
+no_input fresh _ is = ap (λ (it : SystemRequest). is_named "read" it.name) is.0
+no_input clean _ is = ap (λ (it : SystemRequest). is_named "read" it.name) is.0
+no_input (looked _) _ is = ap (λ (it : SystemRequest). is_named "read" it.name) is.0
+no_input (filled _) _ is = ap (λ (it : SystemRequest). is_named "read" it.name) is.0
+no_input (durable _) _ is = ap (λ (it : SystemRequest). is_named "read" it.name) is.0
+no_input (pointed _) _ is = ap (λ (it : SystemRequest). is_named "read" it.name) is.0
+no_input (finished _) _ never = absurd never
+
+same_input : (input : List ℕ) (call : Exchange) → is_named "read" call.request.name ≡ false → next_input input call ≡ input
+same_input input call is =
+    ap (λ b. cond (b && is_input call.request.arguments) (input ++ bytes_read call) input) is
+
+-- ---- Stages of a session
+
+neither : (b : Bool) (one other : Stage) (fd : ℕ)
+    → ¬ (one ≡ open_as fd) → ¬ (other ≡ open_as fd) → ¬ (cond b one other ≡ open_as fd)
+neither true _ _ _ not_one _ = not_one
+neither false _ _ _ _ not_other = not_other
+
+no_stream : (starts : Bool) (arguments : List ℕ) (fd : ℕ) → ¬ (as_a_stream starts arguments ≡ open_as fd)
+no_stream true [] _ is = cc only is
+no_stream true (_ ∷ _) _ is = cc only is
+no_stream false _ _ is = cc only is
+
+not_without_opening : (naming : Naming) (starts : Bool) (arguments : List ℕ) (fd : ℕ)
+    → ¬ (without_opening naming starts arguments ≡ open_as fd)
+not_without_opening by_path _ arguments fd =
+    neither (are_here arguments) over misused fd (λ is. cc only is) λ is. cc only is
+not_without_opening by_descriptor begins arguments fd = no_stream begins arguments fd
+not_without_opening no_file begins arguments fd = no_stream begins arguments fd
+not_without_opening unlisted begins arguments fd = no_stream begins arguments fd
+
+if_still : (is_on is_close : Bool) (own fd : ℕ)
+    → cond is_on (cond is_close over (open_as own)) misused ≡ open_as fd
+    → open_as own ≡ open_as fd
+if_still true false _ _ is = is
+if_still true true _ _ is = absurd (cc only is)
+if_still false _ _ _ is = absurd (cc only is)
+
+-- Only an `openat` opens a file.
+still_open : (stage : Stage) (call : Exchange) (fd : ℕ)
+    → is_named "openat" call.request.name ≡ false
+    → next_stage stage call ≡ open_as fd
+    → stage ≡ open_as fd
+still_open standard call fd _ now =
+    absurd (neither (is_standard call) standard misused fd (λ is. cc only is) (λ is. cc only is) now)
+still_open unopened call fd is now =
+    absurd (not_without_opening (naming call) (is_start call) call.request.arguments fd (
+      ap
+        (λ b.
+          cond b (elim call.result [ pos descriptor ↦ open_as descriptor | _ ↦ over ])
+            (without_opening (naming call) (is_start call) call.request.arguments))
+        (sym is)
+      ∙ now))
+still_open (open_as own) call fd _ now =
+    if_still (is_on own call) (is_named "close" call.request.name) own fd now
+still_open over _ _ _ now = absurd (cc only now)
+still_open misused _ _ _ now = absurd (cc only now)
+
+stage-more : (session : ℕ) (calls : List Exchange) (call : Exchange)
+    → stage_in session (calls ++ [ call ]) ≡ next_stage (stage_in session calls) call
+stage-more session calls call = stage_after {0} _ calls [ call ]
+
+descriptor_in : Stage → ℕ
+descriptor_in (open_as fd) = fd
+descriptor_in _ = 0
+
+same_descriptor : (one other : ℕ) → open_as one ≡ open_as other → one ≡ other
+unfolding descriptor_in
+same_descriptor _ _ is = ap descriptor_in is
+
+fd_of : File → ℕ
+fd_of (opened fd _) = fd
+fd_of _ = 0
+
+disk_of : Disk → File → Disk
+disk_of _ (opened _ d) = d
+disk_of other _ = other
+
+same_file : {fd other : ℕ} {d e : Disk} → opened fd d ≡ opened other e → fd ≡ other
+unfolding fd_of
+same_file is = ap fd_of is
+
+same_disk : {fd other : ℕ} {d e : Disk} → opened fd d ≡ opened other e → d ≡ e
+unfolding disk_of
+same_disk {d = d} is = ap (disk_of d) is
+
+-- ---- What holds after every call
+
+pub record Inv (start : Disk) (log : Log) (w : World) : Type 0 where
+  pub survives : Survives start w
+  pub untouched : length (history 1 log) ≤ 1 → [] ≡ history 2 log
+  pub unread : length (history 1 log) ≤ 1 → w.input ≡ []
+  pub not_yet : [] ≡ history 2 log → w.file ≡ W.unopened start
+  pub given : (value : List ℕ) → Given value (history 1 log) → w.input ≡ value
+  pub reached : (value : List ℕ) (fd : ℕ) (phase : Phase)
+      → Given value (history 1 log)
+      → Reached value fd (history 2 log) phase
+      → (w.file ≡ opened fd (disk_in start value phase)) × IsCurrent start phase
+  pub owner : (session fd : ℕ) → stage_in session (history session log) ≡ open_as fd → session ≡ 2
+  pub is_open : (fd : ℕ) → stage_in 2 (history 2 log) ≡ open_as fd → (d : Disk) × (w.file ≡ opened fd d)
+  pub ended : HasFinished log → Durable w
+
+at_first : (start : Disk) → Inv start no_calls (start_at start)
+at_first start = record {
+  survives = λ _ left. inl left;
+  untouched = λ _. refl;
+  unread = λ _. refl;
+  not_yet = λ _. refl;
+  given = λ _ is. absurd (omega only (long is));
+  reached = λ _ _ _ is _. absurd (omega only (long is));
+  owner = elim [ zero ↦ λ _ is. absurd (cc only is) | suc _ ↦ λ _ is. absurd (cc only is) ];
+  is_open = λ _ is. absurd (cc only is);
+  ended = λ it. absurd (omega only (long it.5));
+}
+
+-- What one more call does.
+abbrev Step : (start : Disk) → Log → (session : ℕ) → Exchange → World → Type 0
+Step start log session call w =
+    Survives start (next w (cut_short call)) × Inv start (then_call log session call) (next w call)
+
+ignored : (w : World) (call : Exchange)
+    → is_quiet call ≡ true → is_named "read" call.request.name ≡ false → next w call ≡ w
+ignored w call is_silent no_read i = record {
+  input = same_input w.input call no_read i;
+  file = stays_quiet w.file call is_silent i;
+}
+
+unopened_safe : (start : Disk) (w : World) → w.file ≡ W.unopened start → Survives start w
+unopened_safe _ _ is after left = inl (subst (λ file. MayLeave file after) is left)
+
+opened_safe : (start : Disk) (w : World) {value : List ℕ} {fd : ℕ} {d : Disk}
+    → w.file ≡ opened fd d → w.input ≡ value → Safe start value d → Survives start w
+opened_safe start w is input safe after left =
+    elim (safe after (subst (λ file. MayLeave file after) is left)) [
+      | inl undone ↦ inl undone
+      | inr (inl old) ↦ inr (inl old)
+      | inr (inr new) ↦ inr (inr (new ∙ sym input))
+    ]
+
+longer : (calls : List Exchange) (call : Exchange) → length (calls ++ [ call ]) ≡ suc (length calls)
+longer calls call = omega only (length-append calls [ call ])
+
+mod _ (log : Log) (own : ℕ) (call : Exchange)
+    (before : (session fd : ℕ) → stage_in session (history session log) ≡ open_as fd → session ≡ 2) where
+  owner-kept : is_named "openat" call.request.name ≡ false
+      → (session fd : ℕ) → stage_in session (history session (then_call log own call)) ≡ open_as fd → session ≡ 2
+  owner-kept no_open session fd = go (eqb session own)
+    where
+      go : (b : Bool)
+          → stage_in session (cond b (history session log ++ [ call ]) (history session log)) ≡ open_as fd
+          → session ≡ 2
+      go true is =
+          before session fd (still_open _ call fd no_open (sym (stage-more session (history session log) call) ∙ is))
+      go false is = before session fd is
+
+owner-opens : (log : Log) (call : Exchange)
+    → ((session fd : ℕ) → stage_in session (history session log) ≡ open_as fd → session ≡ 2)
+    → (session fd : ℕ) → stage_in session (history session (then_call log 2 call)) ≡ open_as fd → session ≡ 2
+owner-opens log call before session fd = go (eqb session 2) refl
+  where
+    go : (b : Bool) → eqb session 2 ≡ b
+        → stage_in session (cond b (history session log ++ [ call ]) (history session log)) ≡ open_as fd
+        → session ≡ 2
+    go true is _ = grind only is
+    go false _ is = before session fd is
+
+mod _ (start : Disk) (sound : IsSound start) (log : Log) (call : Exchange) (w : World) (inv : Inv start log w) where
+  it_starts : IsStart call → [] ≡ history 1 log → Step start log 1 call w
+  it_starts is none =
+      (subst (Survives start) (sym same_cut) inv.survives, subst (Inv start (then_call log 1 call)) (sym same) later)
+    where
+      silent : is_quiet call ≡ true
+      silent = ap is_quiet (sym is)
+      no_read : is_named "read" call.request.name ≡ false
+      no_read = ap (λ (it : Exchange). is_named "read" it.request.name) (sym is)
+      same : next w call ≡ w
+      same = ignored w call silent no_read
+      same_cut : next w (cut_short call) ≡ w
+      same_cut = ignored w (cut_short call) silent no_read
+      one : length (history 1 log ++ [ call ]) ≡ 1
+      one = omega only (longer (history 1 log) call, ap length none)
+      short : length (history 1 log) ≤ 1
+      short = omega only (ap length none)
+      later : Inv start (then_call log 1 call) w
+      later = record {
+        survives = inv.survives;
+        untouched = λ _. inv.untouched short;
+        unread = λ _. inv.unread short;
+        not_yet = inv.not_yet;
+        given = λ _ it. absurd (omega only (long it, one));
+        reached = λ _ _ _ it _. absurd (omega only (long it, one));
+        owner = owner-kept log 1 call inv.owner (ap (λ (it : Exchange). is_named "openat" it.request.name) (sym is));
+        is_open = inv.is_open;
+        ended = λ it. absurd (omega only (long it.5, one));
+      }
+
+  it_takes : IsRead 0 size call → [ a_start ] ≡ history 1 log → Step start log 1 call w
+  it_takes is began = (unopened_safe start _ (stays_quiet w.file (cut_short call) silent ∙ file), record {
+    survives = unopened_safe start _ now;
+    untouched = λ _. untouched;
+    unread = λ short. absurd (omega only (short, two));
+    not_yet = λ _. now;
+    given = λ value it.
+        input ∙ ap bytes_read (sym (same_last [ a_start ] (history 1 log) it.0 call it.1)) ∙ it.2;
+    reached = λ _ _ _ _ it. absurd (not_empty it untouched);
+    owner = owner-kept log 1 call inv.owner (ap (λ (it : SystemRequest). is_named "openat" it.name) (sym is.request));
+    is_open = λ _ it. absurd (cc only (ap (stage_in 2) untouched ∙ it));
+    ended = λ it. absurd (omega only (ap length it.8, longer it.3 it.4, ap length untouched));
+  })
+    where
+      silent : is_quiet call ≡ true
+      silent = ap (λ asked. is_quiet (asking asked call)) (sym is.request)
+      short : length (history 1 log) ≤ 1
+      short = omega only (ap length began)
+      two : length (history 1 log ++ [ call ]) ≡ 2
+      two = omega only (longer (history 1 log) call, ap length began)
+      untouched : [] ≡ history 2 log
+      untouched = inv.untouched short
+      file : w.file ≡ W.unopened start
+      file = inv.not_yet untouched
+      now : next_file w.file call ≡ W.unopened start
+      now = stays_quiet w.file call silent ∙ file
+      input : next_input w.input call ≡ bytes_read call
+      input =
+          ap (λ asked. next_input w.input (asking asked call)) (sym is.request)
+          ∙ ap (λ old. old ++ bytes_read call) (inv.unread short)
+
+  it_opens : (value : List ℕ) → Given value (history 1 log) → [] ≡ history 2 log
+      → IsOpenWith 0x80102 0 path call
+      → Step start log 2 call w
+  it_opens value is_given none is = (unopened_safe start _ (to (cut_short call) is), record {
+    survives = λ after left. inl (either call.result after (subst (λ file. MayLeave file after) (to call is) left));
+    untouched = λ short. absurd (omega only (short, long is_given));
+    unread = λ short. absurd (omega only (short, long is_given));
+    not_yet = λ it. absurd (omega only (ap length it, longer (history 2 log) call));
+    given = λ value it. same_input w.input call no_read ∙ inv.given value it;
+    reached = λ value fd phase _. now value fd phase;
+    owner = owner-opens log call inv.owner;
+    is_open = λ fd it.
+        let (d, file) = opening call.result fd (sym staged ∙ it) in (d, to call is ∙ file);
+    ended = λ it. absurd (not_empty it.6 (none ∙ sym (same_first it.3 (history 2 log) it.4 call it.8)));
+  })
+    where
+      no_read : is_named "read" call.request.name ≡ false
+      no_read = ap (λ (it : SystemRequest). is_named "read" it.name) (sym is)
+      to : (it : Exchange) → IsOpenWith 0x80102 0 path it → next_file w.file it ≡ after_open start it.result
+      to it is =
+          ap (λ file. next_file file it) (inv.not_yet none)
+          ∙ ap (λ asked. next_file (W.unopened start) (asking asked it)) (sym is)
+      either : (result : ℤ) (after : Place → ℕ) → MayLeave (after_open start result) after → Leaves start after
+      either (pos _) _ left = left
+      either (negsuc _) _ left = left
+      staged : stage_in 2 (history 2 log ++ [ call ]) ≡ elim call.result [ pos fd ↦ open_as fd | _ ↦ over ]
+      staged =
+          ap (λ calls. stage_in 2 (calls ++ [ call ])) (sym none)
+          ∙ ap (λ asked. next_stage unopened (asking asked call)) (sym is)
+      opening : (result : ℤ) (fd : ℕ) → elim result [ pos fd ↦ open_as fd | _ ↦ over ] ≡ open_as fd
+          → (d : Disk) × (after_open start result ≡ opened fd d)
+      opening (pos own) fd it = (start, ap (λ fd. opened fd start) (same_descriptor own fd it))
+      opening (negsuc _) _ it = absurd (cc only it)
+      now : (value : List ℕ) (fd : ℕ) (phase : Phase)
+          → Reached value fd (history 2 log ++ [ call ]) phase
+          → (next_file w.file call ≡ opened fd (disk_in start value phase)) × IsCurrent start phase
+      now _ _ _ (Protocol.opens it one _ answer) =
+          let same : it ≡ call = same_last [] (history 2 log) it call one in
+          (to call is ∙ ap (after_open start) (ap (λ (it : Exchange). it.result) (sym same) ∙ answer), tt)
+      now _ _ _ (goes_on earlier it _ one so_far _ _) =
+          absurd (not_empty so_far (none ∙ sym (same_first earlier (history 2 log) it call one)))
+
+  it_works : (value : List ℕ) (fd : ℕ) (phase : Phase)
+      → Given value (history 1 log)
+      → Reached value fd (history 2 log) phase
+      → Wants value fd phase call
+      → ReadsTruly w.file call
+      → Step start log 2 call w
+  it_works value fd phase is_given so_far wants truly =
+      (opened_safe start _ (ap (λ file. next_file file (cut_short call)) file ∙ does.is_cut)
+          (same_input w.input (cut_short call) no_read ∙ inv.given value is_given) does.cut_safe, record {
+        survives =
+            opened_safe start _ now (same_input w.input call no_read ∙ inv.given value is_given) does.now_safe;
+        untouched = λ short. absurd (omega only (short, long is_given));
+        unread = λ short. absurd (omega only (short, long is_given));
+        not_yet = λ it. absurd (omega only (ap length it, longer (history 2 log) call));
+        given = λ value it. same_input w.input call no_read ∙ inv.given value it;
+        reached = then_reached;
+        owner = owner-kept log 2 call inv.owner no_open;
+        is_open = λ other it.
+            let before =
+              still_open _ call other no_open (sym (stage-more 2 (history 2 log) call) ∙ it) in
+            let same : fd ≡ other = same_file (sym file ∙ (inv.is_open other before).1) in
+            (does.now, now ∙ ap (λ fd. opened fd does.now) same);
+        ended = λ it.
+            let same : it.4 ≡ call = same_last it.3 (history 2 log) it.4 call it.8 in
+            absurd (cc only (
+              ap (λ (it : SystemRequest). is_named "close" it.name) it.7,
+              ap (λ (it : Exchange). is_named "close" it.request.name) same,
+              wants_named phase call wants));
+      })
+    where
+      effect_of : (value : List ℕ) (fd : ℕ) (phase : Phase)
+          → Given value (history 1 log) → Reached value fd (history 2 log) phase → Wants value fd phase call
+          → Effect start value fd phase call
+      effect_of value fd phase given so_far wants =
+          let known = inv.reached value fd phase given so_far in
+          effect start value sound given.3 fd call phase wants known.1
+            (subst (λ file. ReadsTruly file call) known.0 truly)
+      does : Effect start value fd phase call
+      does = effect_of value fd phase is_given so_far wants
+      file : w.file ≡ opened fd (disk_in start value phase)
+      file = (inv.reached value fd phase is_given so_far).0
+      now : next_file w.file call ≡ opened fd does.now
+      now = ap (λ file. next_file file call) file ∙ does.is_now
+      no_read : is_named "read" call.request.name ≡ false
+      no_read = no_input phase call wants
+      no_open : is_named "openat" call.request.name ≡ false
+      no_open = not_opening phase call wants
+      then_reached : (value : List ℕ) (fd : ℕ) (phase : Phase)
+          → Given value (history 1 log)
+          → Reached value fd (history 2 log ++ [ call ]) phase
+          → (next_file w.file call ≡ opened fd (disk_in start value phase)) × IsCurrent start phase
+      then_reached _ _ _ _ (Protocol.opens it one _ _) =
+          absurd (not_empty so_far (same_first [] (history 2 log) it call one))
+      then_reached value fd phase given (goes_on earlier it before one reached wanted leads) =
+          let same : it ≡ call = same_last earlier (history 2 log) it call one in
+          let reached_too =
+            subst (λ calls. Reached value fd calls before) (same_first earlier (history 2 log) it call one) reached in
+          let known = inv.reached value fd before given reached_too in
+          let did = effect_of value fd before given reached_too (subst (Wants value fd before) same wanted) in
+          let to = did.leads phase (subst (λ it. Leads value before it phase) same leads) in
+          (ap (λ file. next_file file call) known.0 ∙ did.is_now ∙ ap (opened fd) to.0, to.1)
+
+  it_closes : (fd : ℕ) → IsClose fd call → stage_in 2 (history 2 log) ≡ open_as fd → Step start log 2 call w
+  it_closes fd is is_open = (safe (cut_short call) is, record {
+    survives = safe call is;
+    untouched = λ short. absurd (some_calls (inv.untouched short));
+    unread = λ short. absurd (some_calls (inv.untouched short));
+    not_yet = λ it. absurd (omega only (ap length it, longer (history 2 log) call));
+    given = λ value it. same_input w.input call no_read ∙ inv.given value it;
+    reached = λ _ _ _ _ it. absurd (no_phase it);
+    owner = owner-kept log 2 call inv.owner (ap (λ (it : SystemRequest). is_named "openat" it.name) (sym is));
+    is_open = λ other it. absurd (now_over other (sym (stage-more 2 (history 2 log) call) ∙ it));
+    ended = λ it after left.
+        let so_far =
+          subst (λ calls. Reached it.0 it.1 calls (finished it.2)) (same_first it.3 (history 2 log) it.4 call it.8)
+            it.6 in
+        let known = (inv.reached it.0 it.1 (finished it.2) it.5 so_far).0 in
+        let same : d ≡ disk_in start it.0 (finished it.2) = same_disk (sym file ∙ known) in
+        is-durable start it.0 sound (it.5).3 it.2 after
+          (subst (λ d. Leaves d after) same (subst (λ file. MayLeave file after) (to call is) left))
+        ∙ sym (same_input w.input call no_read ∙ inv.given it.0 it.5);
+  })
+    where
+      d : Disk
+      d = (inv.is_open fd is_open).0
+      file : w.file ≡ opened fd d
+      file = (inv.is_open fd is_open).1
+      no_read : is_named "read" call.request.name ≡ false
+      no_read = ap (λ (it : SystemRequest). is_named "read" it.name) (sym is)
+      to : (it : Exchange) → IsClose fd it → next_file w.file it ≡ W.closed d
+      to it is =
+          ap (λ file. next_file file it) file
+          ∙ ap (λ asked. next_file (opened fd d) (asking asked it)) (sym is)
+          ∙ ap (λ b. cond b (W.closed d) (opened fd d)) (eqb-self fd)
+      safe : (it : Exchange) → IsClose fd it → Survives start (next w it)
+      safe it is after left =
+          let so_far =
+            inv.survives after
+              (subst (λ file. MayLeave file after) (sym file) (subst (λ file. MayLeave file after) (to it is) left)) in
+          subst (λ input. Leaves start after ⊎ ((recover after ≡ recover start.view) ⊎ (recover after ≡ input)))
+            (sym (same_input w.input it (ap (λ (it : SystemRequest). is_named "read" it.name) (sym is)))) so_far
+      some_calls : ¬ ([] ≡ history 2 log)
+      some_calls none = cc only (ap (stage_in 2) none ∙ is_open)
+      now_over : (other : ℕ) → ¬ (next_stage (stage_in 2 (history 2 log)) call ≡ open_as other)
+      now_over other it =
+          neither (is_on fd call) over misused other (λ is. cc only is) (λ is. cc only is) (
+            ap (λ b. cond (is_on fd call) (cond b over (open_as fd)) misused)
+              (ap (λ (it : SystemRequest). is_named "close" it.name) is)
+            ∙ ap (λ stage. next_stage stage call) (sym is_open)
+            ∙ it)
+      no_phase : {value : List ℕ} {fd : ℕ} {phase : Phase} → ¬ (Reached value fd (history 2 log ++ [ call ]) phase)
+      no_phase (Protocol.opens it one _ _) = some_calls (same_first [] (history 2 log) it call one)
+      no_phase (goes_on earlier it before one _ wanted _) =
+          let same : it ≡ call = same_last earlier (history 2 log) it call one in
+          cc only (
+            ap (λ (it : SystemRequest). is_named "close" it.name) is,
+            ap (λ (it : Exchange). is_named "close" it.request.name) same,
+            wants_named before it wanted)
+
+  one_more : (session : ℕ) → IsNext log call session → ReadsTruly w.file call → Step start log session call w
+  one_more _ (starts is none) _ = it_starts is none
+  one_more _ (takes is began) _ = it_takes is began
+  one_more _ (Protocol.opens value given none is) _ = it_opens value given none is
+  one_more _ (works value fd phase given so_far wants) truly = it_works value fd phase given so_far wants truly
+  one_more _ (closes session fd is is_open) _ =
+      let same : session ≡ 2 = inv.owner session fd is_open in
+      subst (λ session. Step start log session call w) (sym same)
+        (it_closes fd is (subst (λ session. stage_in session (history session log) ≡ open_as fd) same is_open))
+
+-- ---- The whole log
+
+is_no_start : (asked : SystemRequest) (call : Exchange)
+    → asked ≡ call.request → is_named "" asked.name ≡ false → is_start call ≡ false
+is_no_start asked call is named =
+    ap
+      (λ b.
+        b && elim call.result as (λ _. Bool) [
+          | pos n ↦
+              eqb
+                (length call.request.arguments + length call.request.sent + length call.received + n) 0
+          | _ ↦ false
+        ])
+      (ap (λ (it : SystemRequest). is_named "" it.name) (sym is) ∙ named)
+
+no_phase_starts : {value : List ℕ} {fd : ℕ} (phase : Phase) (call : Exchange)
+    → Wants value fd phase call → is_start call ≡ false
+no_phase_starts fresh call is = is_no_start _ call (sym is.0) refl
+no_phase_starts clean call is = is_no_start _ call (sym is.0) refl
+no_phase_starts (looked _) call is = is_no_start _ call (sym is.0) refl
+no_phase_starts (filled _) call is = is_no_start _ call (sym is.0) refl
+no_phase_starts (durable _) call is = is_no_start _ call (sym is.0) refl
+no_phase_starts (pointed _) call is = is_no_start _ call (sym is.0) refl
+no_phase_starts (finished _) _ never = absurd never
+
+must_start : (log : Log) (call : Exchange) (session : ℕ)
+    → IsNext log call session → is_start call ≡ true → a_start ≡ call
+must_start _ _ _ (starts is _) _ = is
+must_start _ call _ (takes is _) it = absurd (cc only (it, is_no_start _ call is.request refl))
+must_start _ call _ (Protocol.opens _ _ _ is) it = absurd (cc only (it, is_no_start _ call is refl))
+must_start _ call _ (works _ _ phase _ _ wants) it = absurd (cc only (it, no_phase_starts phase call wants))
+must_start _ call _ (closes _ _ is _) it = absurd (cc only (it, is_no_start _ call is refl))
+
+unlogged : (is_own has_begun it_starts : Bool) → ((is_own || not it_starts) || has_begun) ≡ false → it_starts ≡ true
+unlogged true _ _ is = absurd (cc only is)
+unlogged false _ true _ = refl
+unlogged false _ false is = absurd (cc only is)
+
+reads_nothing : (file : File) (call : Exchange) → a_start ≡ call → ReadsTruly file call
+reads_nothing (opened _ _) _ is = λ named.
+    absurd (cc only (named, ap (λ (it : Exchange). is_named "pread64" it.request.name) is))
+reads_nothing (W.unopened _) _ _ = tt
+reads_nothing (W.closed _) _ _ = tt
+reads_nothing lost _ _ = tt
+
+mod _ (start : Disk) (sound : IsSound start) where
+  pub so_far : (log : Log)
+      → Replacing log
+      → AreTrue (start_at start) (all_calls log)
+      → Always (Survives start) (start_at start) (all_calls log) × Inv start log (replay (start_at start) (all_calls log))
+  so_far no_calls _ = λ _. (λ _ left. inl left, at_first start)
+  so_far (then_call log session call) (before, is_next) =
+      go (so_far log before)
+        ((eqb session 0 || not (is_start call)) || not (eqb (length (history session log)) 0)) refl
+    where
+      go : (AreTrue (start_at start) (all_calls log)
+            → Always (Survives start) (start_at start) (all_calls log)
+              × Inv start log (replay (start_at start) (all_calls log)))
+          → (b : Bool)
+          → ((eqb session 0 || not (is_start call)) || not (eqb (length (history session log)) 0)) ≡ b
+          → AreTrue (start_at start) (cond b (all_calls log ++ [ call ]) (all_calls log))
+          → Always (Survives start) (start_at start) (cond b (all_calls log ++ [ call ]) (all_calls log))
+            × Inv start (then_call log session call)
+              (replay (start_at start) (cond b (all_calls log ++ [ call ]) (all_calls log)))
+      go known true _ truly =
+          let (earlier, now) = true-before (start_at start) (all_calls log) call truly in
+          let (safe, inv) = known earlier in
+          let (cut, later) = one_more start sound log call _ inv session is_next now in
+          (always-more (Survives start) (start_at start) (all_calls log) call safe cut later.survives,
+            subst (Inv start (then_call log session call)) (sym (replay-more (start_at start) (all_calls log) call))
+              later)
+      go known false unseen truly =
+          let (safe, inv) = known truly in
+          let w = replay (start_at start) (all_calls log) in
+          let is =
+            must_start log call session is_next
+              (unlogged (eqb session 0) (not (eqb (length (history session log)) 0)) (is_start call) unseen) in
+          let same : next w call ≡ w =
+            ignored w call (ap is_quiet (sym is)) (ap (λ (it : Exchange). is_named "read" it.request.name) (sym is)) in
+          (safe,
+            subst (Inv start (then_call log session call)) same
+              (one_more start sound log call w inv session is_next (reads_nothing w.file call is)).1)
+
+pub crash_safe : (log : Log) → Replacing log → CrashSafe (all_calls log)
+crash_safe log follows start sound truly = (so_far start sound log follows truly).0
+
+pub acknowledged : (log : Log) → Replacing log → HasFinished log → Acknowledged (all_calls log)
+acknowledged log follows it start sound truly =
+    let inv = (so_far start sound log follows truly).1 in
+    (inv.ended it, ap length (inv.given it.0 it.5) ∙ (it.5).3)

@@ -54,6 +54,8 @@ pub record Disk : Type 0 where
 
 pub data Op : Type 0 where
   put : Place → ℕ → Op
+  -- A write that failed, fell short or never returned. It may have been done or not, and no sync will tell.
+  maybe : Place → ℕ → Op
   sync : Op
   failed_sync : Op
 
@@ -62,6 +64,11 @@ step (put at x) d = record {
   view = λ p. pick (same p at) x (d.view p);
   may = λ p. pick (same p at) (x ∷ d.may p) (d.may p);
   stuck = d.stuck;
+}
+step (maybe at x) d = record {
+  view = d.view;
+  may = λ p. pick (same p at) (x ∷ d.may p) (d.may p);
+  stuck = λ p. pick (same p at) (x ∷ d.stuck p) (d.stuck p);
 }
 step sync d = record { view = d.view; may = λ p. d.view p ∷ d.stuck p; stuck = d.stuck }
 step failed_sync d = record { view = d.view; may = d.may; stuck = d.may }
@@ -74,6 +81,8 @@ run (op ∷ rest) d = run rest (step op d)
 abbrev pub Leaves : Disk → (after : Place → ℕ) → Type 0
 Leaves d after = (p : Place) → In (after p) (d.may p)
 
--- The disk that the next start finds.
-abbrev pub restart : (Place → ℕ) → Disk
-restart after = record { view = after; may = λ p. after p ∷ []; stuck = λ _. [] }
+-- What a program may find: any disk, also with writes that nobody synced, unless a sync has failed since the machine
+-- last started. After that, nothing short of a restart makes a sync's success mean anything.
+pub record IsSound (d : Disk) : Type 0 where
+  pub unstuck : (p : Place) → d.stuck p ≡ []
+  pub seen : (p : Place) → In (d.view p) (d.may p)

@@ -1,0 +1,98 @@
+-- The calls that the program may make, and in what order. The proofs show that these are safe, so this needn't be read.
+from Prim.Native.Nat use ℕ
+from Rattle.stele.specs.Layout use flag, offset_of, path, size, slot_of
+from Rattle.std.specs.System.Files use AreFiles, open_as, stage_in
+from Rattle.std.specs.System.Fs.Clauses use IsClose, IsOpenWith, IsRead, IsStart, OpenFile
+from Rattle.std.specs.System.Fs.Control use IsReadAt, IsSync, IsWriteAt
+from Rattle.std.specs.System.Io use bytes_read, count_of
+from RattleDenotation.Platform use Exchange
+from RattleDescriptions.Io.Known use MayBe, Run
+from RattleDescriptions.Io.Sessions use Log, a_start, history, no_calls, then_call
+from RattleIntegers.Integer use pos
+from native.List use length
+from std.Bool use Bool, not
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
+
+pub data Phase : Type 0 where
+  fresh clean : Phase
+  -- Each has the slot that was current.
+  looked filled durable pointed finished : (slot : Bool) → Phase
+
+abbrev pub Wants : (value : List ℕ) (descriptor : ℕ) → Phase → Exchange → Type 0
+Wants _ fd fresh = IsSync fd
+Wants _ fd clean = IsReadAt fd 1 0
+Wants value fd (looked s) = IsWriteAt fd value (offset_of (not s))
+Wants _ fd (filled _) = IsSync fd
+Wants _ fd (durable s) = IsWriteAt fd [ flag (not s) ] 0
+Wants _ fd (pointed _) = IsSync fd
+Wants _ _ (finished _) = λ _. ⊥
+
+-- The phase that a call leads to, if it did all that it was asked to.
+abbrev pub Leads : (value : List ℕ) → Phase → Exchange → Phase → Type 0
+Leads _ fresh call after = (clean ≡ after) × (code : ℕ) × (call.result ≡ pos code)
+Leads _ clean call after = (byte : ℕ) × (bytes_read call ≡ [ byte ]) × (looked (slot_of byte) ≡ after)
+Leads value (looked s) call after = (filled s ≡ after) × (call.result ≡ pos (length value))
+Leads _ (filled s) call after = (durable s ≡ after) × (code : ℕ) × (call.result ≡ pos code)
+Leads _ (durable s) call after = (pointed s ≡ after) × (call.result ≡ pos 1)
+Leads _ (pointed s) call after = (finished s ≡ after) × (code : ℕ) × (call.result ≡ pos code)
+Leads _ (finished _) _ _ = ⊥
+
+pub data Reached (value : List ℕ) (descriptor : ℕ) : List Exchange → Phase → Type 0 where
+  opens : {calls : List Exchange} (call : Exchange)
+      → [ call ] ≡ calls
+      → IsOpenWith 0x80102 0 path call
+      → call.result ≡ pos descriptor
+      → Reached value descriptor calls fresh
+  goes_on : {calls : List Exchange} {after : Phase} (earlier : List Exchange) (call : Exchange) (before : Phase)
+      → earlier ++ [ call ] ≡ calls
+      → Reached value descriptor earlier before
+      → Wants value descriptor before call
+      → Leads value before call after
+      → Reached value descriptor calls after
+
+-- Session 1 has read this value whole.
+abbrev pub Given : List ℕ → List Exchange → Type 0
+Given value calls =
+    (read : Exchange) × ([ a_start, read ] ≡ calls) × (bytes_read read ≡ value) × (length value ≡ size)
+
+pub data IsNext (earlier : Log) (call : Exchange) : (session : ℕ) → Type 0 where
+  starts : IsStart call → [] ≡ history 1 earlier → IsNext earlier call 1
+  takes : IsRead 0 size call → [ a_start ] ≡ history 1 earlier → IsNext earlier call 1
+  opens : (value : List ℕ) → Given value (history 1 earlier) → [] ≡ history 2 earlier
+      → IsOpenWith 0x80102 0 path call
+      → IsNext earlier call 2
+  works : (value : List ℕ) (descriptor : ℕ) (phase : Phase)
+      → Given value (history 1 earlier)
+      → Reached value descriptor (history 2 earlier) phase
+      → Wants value descriptor phase call
+      → IsNext earlier call 2
+  closes : (session descriptor : ℕ) → IsClose descriptor call
+      → stage_in session (history session earlier) ≡ open_as descriptor
+      → IsNext earlier call session
+
+abbrev pub Replacing : Log → Type 0
+Replacing no_calls = Unit {0}
+Replacing (then_call earlier session call) = Replacing earlier × IsNext earlier call session
+
+-- Its file went through every phase, and was then closed.
+abbrev pub HasFinished : Log → Type 0
+HasFinished log =
+    (value : List ℕ) × (descriptor : ℕ) × (slot : Bool) × (calls : List Exchange) × (close : Exchange)
+    × Given value (history 1 log)
+    × Reached value descriptor calls (finished slot)
+    × IsClose descriptor close
+    × (calls ++ [ close ] ≡ history 2 log)
+
+abbrev pub Finished : Run → Type 0
+Finished run = (now : Log) → MayBe run now → AreFiles now → HasFinished now
+
+-- ---- What `replace` knows on its way
+
+abbrev pub Knows : Run → List ℕ → Type 0
+Knows run value = (now : Log) → MayBe run now → Given value (history 1 now)
+
+abbrev pub At : List ℕ → Phase → OpenFile → Type 0
+At value phase file =
+    Knows file.session.run value × (file.session.id ≡ 2)
+    × Reached value file.descriptor file.session.calls phase

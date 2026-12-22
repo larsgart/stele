@@ -1,4 +1,5 @@
-# Written by check.sh, since it holds this machine's paths.
 antt-project.json
 .cache/
 bazel-*
+MODULE.bazel.lock
+/spikes/d0/program/rattle

@@ -1,0 +1,198 @@
+-- Facts about the protocol that the program's own proof uses.
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from Rattle.stele.specs.Layout use flag, offset_of, size, slot_of
+from Rattle.stele.specs.Protocol use
+    At, Finished, Given, HasFinished, IsNext, Knows, Leads, Phase, Reached, Replacing, Wants, closes, finished, goes_on,
+    works
+from Rattle.std.specs.System.Files use AreFiles, Kept, WithFiles, open_as, over, stage_in
+from Rattle.std.specs.System.Fs.Clauses use Added, IsClose, IsOver, IsRead, Made, MayDo, MayStart, OpenFile, file_for, next, progress
+from Rattle.std.specs.System.Fs.Control use Options, no_options
+from Rattle.std.specs.System.Fs.Paths use done
+from Rattle.std.specs.Lemmas.Claims use at_the_last, kept_throughout
+from Rattle.std.specs.System.Io use StartsWith, bytes_read, count_of, decode
+from Rattle.std.specs.Lemmas.Files use is_whole, no_files
+from Rattle.std.specs.Lemmas.Fs use ghost_for, may_do, may_start, means_it, was_ok
+from RattleDenotation.Platform use Exchange
+from RattleDescriptions.Io.Known use HasEnded, MayBe, Run, Session, after
+from RattleDescriptions.Io.Sessions use Log, Throughout, a_start, history
+from RattleGenerated.Prelude use Err, Ok, Result, Some
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from native.Bool use eqb
+from native.List use get_elem?, get_or, length, length-append, take
+from std.Bool use Bool, cond, false, not, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub expected {𝓁} : {id : ℕ} (session : Session) (Is : Exchange → Type 0)
+    → session.id ≡ id
+    → ((call : Exchange) (now : Log)
+        → Is call → MayBe session.run now → history id now ≡ session.calls → IsNext now call id)
+    → MayDo (ghost_for {𝓁} Replacing) session Is
+expected session Is is each =
+    may_do (ghost_for Replacing) Replacing (means_it Replacing) session Is
+      λ call it now is_now kept so_far.
+        (kept.1, subst (IsNext now call) (sym is)
+          (each call now it is_now (ap (λ id. history id now) (sym is) ∙ so_far)))
+
+pub may_begin {𝓁} : MayStart (ghost_for {𝓁} Replacing)
+may_begin =
+    may_start (ghost_for Replacing) Replacing (means_it Replacing) tt
+      λ now file descriptor _ kept is_open is. (kept.1, closes file descriptor (sym is) is_open)
+
+pub permits {𝓁} : {value : List ℕ} {phase : Phase} (file : OpenFile)
+    → At value phase file
+    → MayDo (ghost_for {𝓁} Replacing) file.session (Wants value file.descriptor phase)
+permits {value = value} {phase = phase} file at =
+    expected file.session (Wants value file.descriptor phase) at.1 λ call now it is_now so_far.
+      works value file.descriptor phase (at.0 now is_now)
+        (subst (λ calls. Reached value file.descriptor calls phase) (sym so_far) at.2) it
+
+pub advance : {value : List ℕ} {before : Phase} (next : Phase) (old new : OpenFile) (call : Exchange)
+    → At value before old
+    → Wants value old.descriptor before call
+    → Made old call new
+    → Leads value before call next
+    → At value next new
+advance {value = value} {before = before} next old new call at wants made leads =
+    subst (At value next) made.is (at.0, at.1, goes_on old.session.calls call before refl at.2 wants leads)
+
+pub finishes {ℓ0} : {value : List ℕ} {slot : Bool} (run : _) (file : OpenFile) (call : Exchange)
+    → At value (finished slot) file
+    → file.session.run ≡ run
+    → IsClose file.descriptor call
+    → IsOver (after file.session call)
+    → Finished run
+finishes {value = value} {slot = slot} run file call at same is ended now is_now tidy =
+    let is_now_too = subst (λ run. MayBe run now) (sym same) is_now in
+    let whole = is_whole {ℓ0} (after file.session call) now ended.0 ended.1 is_now_too tidy in
+    (value, file.descriptor, slot, file.session.calls, call, at.0 now is_now_too, at.2, is,
+      sym whole ∙ ap (λ id. history id now) at.1)
+
+pub slot_is_not : (byte : ℕ) → slot_of byte ≡ not (eqb byte 0)
+slot_is_not zero = refl
+slot_is_not (suc n) = grind
+
+pub one_byte : (list : List ℕ) (byte : ℕ) → length list ≡ 1 → get_elem? list 0 ≡ Some byte → list ≡ [ byte ]
+one_byte [] _ is _ = absurd (omega only is)
+one_byte (x ∷ []) byte _ first = cc only first
+one_byte (_ ∷ _ ∷ _) _ is _ = absurd (omega only is)
+
+pub take_all : (count : ℕ) (list : List ℕ) → length list ≤ count → take count list ≡ list
+take_all zero [] _ = refl
+take_all zero (_ ∷ _) short = absurd (omega only short)
+take_all (suc _) [] _ = refl
+take_all (suc count) (x ∷ rest) short = ap (λ it. x ∷ it) (take_all count rest (omega only short))
+
+pub was_done : {result : Result (Unit {0}) ℕ} {value : Unit {0}} (answer : ℤ)
+    → result ≡ done (λ error. error) answer
+    → result ≡ Ok value
+    → (code : ℕ) × (answer ≡ pos code)
+was_done (pos code) _ _ = (code, refl)
+was_done (negsuc _) is is_ok = absurd (cc only (is, is_ok))
+
+pub tidy_at_the_end {κ} : (Claim : Log → Type κ) (log : Log) → Throughout (Kept Claim) log → AreFiles log
+tidy_at_the_end Claim log kept =
+    elim (at_the_last (WithFiles Claim) log (kept_throughout Claim log kept)) [
+      | inl empty ↦ subst AreFiles empty (no_files {κ})
+      | inr it ↦ it.0
+    ]
+
+-- The input's session has ended, so these are all of its calls.
+pub knows_input : {value : List ℕ} (start middle last : Session) (read : Exchange)
+    → start.id ≡ 1
+    → start.calls ≡ []
+    → after start a_start ≡ middle
+    → after middle read ≡ last
+    → HasEnded last
+    → bytes_read read ≡ value
+    → length value ≡ size
+    → Knows start.run value
+knows_input start middle last read is_first is_new one two ended reads is_full now is_now =
+    let all : after (after start a_start) read ≡ last = (λ i. after (one i) read) ∙ two in
+    (read,
+      (λ i. (sym is_new i ++ [ a_start ]) ++ [ read ])
+        ∙ (λ i. (all i).calls)
+        ∙ ended now (subst (λ (it : Session). MayBe it.run now) all is_now)
+        ∙ (λ i. history ((sym all i).id) now)
+        ∙ ap (λ id. history id now) is_first,
+      reads, is_full)
+
+descriptor_of : Option OpenFile → ℤ
+descriptor_of (some file) = pos file.descriptor
+descriptor_of none = pos 0
+
+pub its_descriptor : (session : Session) (file : OpenFile) (answer : ℤ)
+    → file_for session answer ≡ some file
+    → answer ≡ pos file.descriptor
+unfolding descriptor_of
+its_descriptor _ _ (pos _) is = ap descriptor_of is
+its_descriptor _ _ (negsuc _) is = absurd (cc only is)
+
+abbrev pub chosen : Options
+chosen = record no_options { read = true; write = true }
+
+pub are_chosen : {first second third last lent lent_again : Options}
+    → first ≡ no_options
+    → (second ≡ record first { read = true }) × (last ≡ lent)
+    → (third ≡ record second { write = true }) × (lent ≡ lent_again)
+    → lent_again ≡ third
+    → last ≡ chosen
+are_chosen new one two ends =
+    one.1 ∙ two.1 ∙ ends ∙ two.0
+    ∙ (λ i. record (one.0 i) { write = true })
+    ∙ λ i. record (new i) { read = true; write = true }
+
+pub read_one : (call : Exchange) (count byte : ℕ) (new : List ℕ)
+    → call.result ≡ pos count
+    → 1 ≤ count
+    → length new ≡ 1
+    → count ≤ length (get_or call.received 0 [])
+    → take (length (get_or call.received 0 [])) new ≡ get_or call.received 0 []
+    → get_elem? new 0 ≡ Some byte
+    → bytes_read call ≡ [ byte ]
+read_one call count byte new answer any is_one fits starts first =
+    let got = get_or call.received 0 [] in
+    let all : new ≡ got = sym (take_all (length got) new (omega only (is_one, any, fits))) ∙ starts in
+    (λ i. take (count_of (record call { result = answer i })) (sym all i))
+    ∙ take_all count new (omega only (is_one, any))
+    ∙ one_byte new byte is_one first
+
+pub offset_is : (is_first : Bool) (spare : ℕ)
+    → ((is_first ≡ true) × (spare ≡ 8192)) ⊎ ((is_first ≡ false) × (spare ≡ 4096))
+    → offset_of (not (not is_first)) ≡ spare
+offset_is _ _ (inl (is, at)) = ap (λ it. offset_of (not (not it))) is ∙ sym at
+offset_is _ _ (inr (is, at)) = ap (λ it. offset_of (not (not it))) is ∙ sym at
+
+pub flag_is : (is_first : Bool) (value : ℕ)
+    → ((is_first ≡ true) × (value ≡ 1)) ⊎ ((is_first ≡ false) × (value ≡ 0))
+    → flag (not (not is_first)) ≡ value
+flag_is _ _ (inl (is, at)) = ap (λ it. flag (not (not it))) is ∙ sym at
+flag_is _ _ (inr (is, at)) = ap (λ it. flag (not (not it))) is ∙ sym at
+
+pub all_written : {value : List ℕ} (answer : ℤ) (count : ℕ)
+    → answer ≡ pos count → length value ≤ count → count ≤ length value → answer ≡ pos (length value)
+all_written _ _ is least most = is ∙ ap pos (omega only (least, most))
+
+pub took : {value : List ℕ} {count asked : ℕ} {result : Result ℕ ℕ}
+    (run : Run) (own : List Exchange) (middle last : Session)
+    → length own ≡ 0
+    → after (next (progress run own)) a_start ≡ middle
+    → (call : Exchange) × IsRead 0 asked call × Added middle call last × StartsWith value call
+      × (result ≡ decode Ok Err call.result)
+    → result ≡ Ok count
+    → size ≤ count
+    → length value ≡ size
+    → HasEnded last
+    → Knows run value
+took {value = value} {count = count} run own middle last none_yet started (call, _, added, begins, answer) is_ok most is_full ended =
+    let is_count = was_ok (λ error. error) call.result answer is_ok in
+    knows_input (next (progress run own)) middle last call (ap suc none_yet) refl started added.0 ended
+      (sym begins
+        ∙ (λ i. take (count_of (record call { result = is_count i })) value)
+        ∙ take_all count value (omega only (is_full, most)))
+      is_full
+
+pub second : (old new : List Exchange) → length old ≡ 0 → old ++ [ a_start ] ≡ new → suc (length new) ≡ 2
+second old new none_yet is = omega only (ap length is, length-append old [ a_start ], none_yet)

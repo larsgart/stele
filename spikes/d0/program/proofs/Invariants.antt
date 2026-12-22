@@ -1,0 +1,11 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.stele.crate.given use replace-given
+from Rattle.stele.specs use Replacing
+from Rattle.std.specs.Lemmas.Fs use ghost_for
+
+abbrev pub replace {𝓁} : replace-given {𝓁}
+replace = record {
+  StdinSession-ghosts = record { allows = ghost_for Replacing };
+  File-ghosts = record { allows = ghost_for Replacing };
+}

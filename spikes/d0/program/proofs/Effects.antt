@@ -1,0 +1,174 @@
+-- What each call that the protocol allows does to the world.
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.stele.specs.Disk use Disk, IsSound, Op, Place, failed_sync, put, run, selector, step, sync
+from Rattle.stele.specs.Layout use fill, flag, offset_of, places, recover, size, slot_of, unsure
+from Rattle.stele.specs.Protocol use
+    Leads, Phase, Wants, clean, durable, filled, finished, fresh, looked, pointed
+from Rattle.stele.specs.World use
+    File, ReadsTruly, after_sync, after_write, cut_short, if_known, is_quiet, is_whole, lost, next_file, opened, shown
+from Rattle.stele.crate.proofs.Disks use Safe, current, disk_in, fills, is-safe, run-fill, safe-as, same-fill
+from Rattle.std.specs.System.Io use bytes_read
+from Rattle.std.specs.System.Linux use request
+from RattleDenotation.Platform use Exchange, SystemRequest
+from RattleGuarantees.Calls use is_named
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from native.Bool use eqb, leb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true
+from std.List use List, [], ◌∷◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub eqb-self : (n : ℕ) → eqb n n ≡ true
+eqb-self n = grind
+
+abbrev pub asking : SystemRequest → Exchange → Exchange
+asking asked call = record call { request = asked }
+
+pub stays_quiet : (file : File) (call : Exchange) → is_quiet call ≡ true → next_file file call ≡ file
+stays_quiet lost _ _ = refl
+stays_quiet (File.unopened d) call is = rw is refl
+stays_quiet (File.closed d) call is = rw is refl
+stays_quiet (opened fd d) call is = rw is refl
+
+syncs_to : (fd : ℕ) (d : Disk) (call : Exchange)
+    → call.request ≡ request "fsync" [ fd ] []
+    → next_file (opened fd d) call ≡ opened fd (after_sync call.result d)
+syncs_to fd d call is =
+    ap (λ asked. next_file (opened fd d) (asking asked call)) is
+    ∙ ap (λ b. cond b (opened fd (after_sync call.result d)) lost) (eqb-self fd)
+
+writes_to : (fd offset : ℕ) (bytes : List ℕ) (ops : List Op) (d : Disk) (call : Exchange)
+    → places offset bytes ≡ some ops
+    → call.request ≡ request "pwrite64" [ fd, length bytes, offset ] [ bytes ]
+    → next_file (opened fd d) call ≡ opened fd (after_write (is_whole call.result bytes) ops d)
+writes_to fd offset bytes ops d call known is =
+    let next : List Op → File = λ it. opened fd (after_write (is_whole call.result bytes) it d) in
+    ap (λ asked. next_file (opened fd d) (asking asked call)) is
+    ∙ ap (λ b. cond b (if_known (places offset bytes) next) lost) (eqb-self fd)
+    ∙ ap (λ it. if_known it next) known
+
+slot_known : (slot : Bool) (value : List ℕ)
+    → length value ≡ size → places (offset_of slot) value ≡ some (fill slot 0 value)
+slot_known slot value is_full = go slot
+  where
+    fits : leb (length value) 4096 ≡ true
+    fits = ap (λ n. leb n 4096) is_full
+    go : (slot : Bool) → places (offset_of slot) value ≡ some (fill slot 0 value)
+    go false = ap (λ b. cond b (some (fill false 0 value)) none) fits
+    go true = ap (λ b. cond b (some (fill true 0 value)) none) fits
+
+abbrev pub IsCurrent : (start : Disk) → Phase → Type 0
+IsCurrent start fresh = Unit {0}
+IsCurrent start clean = Unit {0}
+IsCurrent start (looked s) = s ≡ current start
+IsCurrent start (filled s) = s ≡ current start
+IsCurrent start (durable s) = s ≡ current start
+IsCurrent start (pointed s) = s ≡ current start
+IsCurrent start (finished s) = s ≡ current start
+
+pub record Effect (start : Disk) (value : List ℕ) (fd : ℕ) (phase : Phase) (call : Exchange) : Type 0 where
+  pub cut : Disk
+  pub is_cut : next_file (opened fd (disk_in start value phase)) (cut_short call) ≡ opened fd cut
+  pub cut_safe : Safe start value cut
+  pub now : Disk
+  pub is_now : next_file (opened fd (disk_in start value phase)) call ≡ opened fd now
+  pub now_safe : Safe start value now
+  pub leads : (next : Phase) → Leads value phase call next → (now ≡ disk_in start value next) × IsCurrent start next
+
+mod _ (start : Disk) (value : List ℕ) (sound : IsSound start) (is_full : length value ≡ size) (fd : ℕ)
+    (call : Exchange) where
+  safe : (phase : Phase) → Safe start value (disk_in start value phase)
+  safe = is-safe start value sound is_full
+
+  a_sync : (phase after : Phase)
+      → call.request ≡ request "fsync" [ fd ] []
+      → step sync (disk_in start value phase) ≡ disk_in start value after
+      → ((next : Phase) → Leads value phase call next
+          → (after ≡ next) × ((code : ℕ) × (call.result ≡ pos code)) × IsCurrent start next)
+      → Effect start value fd phase call
+  a_sync phase after is to leads = record {
+    cut = step failed_sync d;
+    is_cut = syncs_to fd d (cut_short call) is;
+    cut_safe = safe phase;
+    now = after_sync call.result d;
+    is_now = syncs_to fd d call is;
+    now_safe = either call.result;
+    leads = λ next it.
+        let (same, (_, answer), is_current) = leads next it in
+        (ap (λ result. after_sync result d) answer ∙ to ∙ ap (disk_in start value) same, is_current);
+  }
+    where
+      d : Disk
+      d = disk_in start value phase
+      either : (result : ℤ) → Safe start value (after_sync result (disk_in start value phase))
+      either (pos _) = subst (Safe start value) (sym to) (safe after)
+      either (negsuc _) = safe phase
+
+  a_write : (phase after : Phase) (offset : ℕ) (bytes : List ℕ) (ops : List Op)
+      → call.request ≡ request "pwrite64" [ fd, length bytes, offset ] [ bytes ]
+      → places offset bytes ≡ some ops
+      → run ops (disk_in start value phase) ≡ disk_in start value after
+      → ((p : Place) → (run (unsure ops) (disk_in start value phase)).may p ≡ (disk_in start value after).may p)
+      → ((next : Phase) → Leads value phase call next
+          → (after ≡ next) × (call.result ≡ pos (length bytes)) × IsCurrent start next)
+      → Effect start value fd phase call
+  a_write phase after offset bytes ops is known to torn leads = record {
+    cut = run (unsure ops) (disk_in start value phase);
+    is_cut = writes_to fd offset bytes ops (disk_in start value phase) (cut_short call) known is;
+    cut_safe = either false;
+    now = after_write (is_whole call.result bytes) ops (disk_in start value phase);
+    is_now = writes_to fd offset bytes ops (disk_in start value phase) call known is;
+    now_safe = either (is_whole call.result bytes);
+    leads = λ next it.
+        let (same, answer, is_current) = leads next it in
+        (ap (λ result. after_write (is_whole result bytes) ops (disk_in start value phase)) answer
+          ∙ ap (λ b. after_write b ops (disk_in start value phase)) (eqb-self (length bytes))
+          ∙ to ∙ ap (disk_in start value) same, is_current);
+  }
+    where
+      either : (whole : Bool) → Safe start value (after_write whole ops (disk_in start value phase))
+      either true = subst (Safe start value) (sym to) (safe after)
+      either false =
+          safe-as start value sound is_full (run (unsure ops) (disk_in start value phase)) (disk_in start value after)
+            torn (safe after)
+
+  pub effect : (phase : Phase)
+      → Wants value fd phase call
+      → IsCurrent start phase
+      → ReadsTruly (opened fd (disk_in start value phase)) call
+      → Effect start value fd phase call
+  effect fresh is _ _ = a_sync fresh clean is.0 refl λ _ it. (it.0, (it.1, it.2), subst (IsCurrent start) it.0 tt)
+  effect clean is _ truly = record {
+    cut = step sync start;
+    is_cut = stays_quiet (opened fd (step sync start)) (cut_short call) (ap (λ asked. is_quiet (asking asked call)) is.0);
+    cut_safe = safe clean;
+    now = step sync start;
+    is_now = stays_quiet (opened fd (step sync start)) call (ap (λ asked. is_quiet (asking asked call)) is.0);
+    now_safe = safe clean;
+    leads = λ next it.
+        let (byte, reads, same) = it in
+        let is_shown : byte ≡ start.view selector =
+          subst (shown (step sync start) [ fd, 1, 0 ]) reads
+            (subst (λ arguments. shown (step sync start) arguments (bytes_read call)) (λ i. (is.0 i).arguments)
+              (truly (ap (λ (asked : SystemRequest). is_named "pread64" asked.name) is.0))) in
+        (ap (disk_in start value) same, subst (IsCurrent start) same (ap slot_of is_shown));
+  }
+  effect (looked s) is current_is _ =
+      a_write (looked s) (filled s) (offset_of (not s)) value (fill (not s) 0 value) is.0
+        (slot_known (not s) value is_full)
+        (run-fill (not s) 0 value (step sync start)
+          ∙ ap (λ s. fills (not s) 0 value (step sync start)) current_is)
+        (λ p. same-fill (not s) 0 value (step sync start) (step sync start) (λ _. refl) p
+          ∙ ap (λ s. (fills (not s) 0 value (step sync start)).may p) current_is)
+        λ _ it. (it.0, it.1, subst (IsCurrent start) it.0 current_is)
+  effect (filled s) is current_is _ =
+      a_sync (filled s) (durable s) is.0 refl λ _ it. (it.0, (it.1, it.2), subst (IsCurrent start) it.0 current_is)
+  effect (durable s) is current_is _ =
+      a_write (durable s) (pointed s) 0 [ flag (not s) ] [ put selector (flag (not s)) ] is.0 refl
+        (ap (λ s. step (put selector (flag (not s))) (disk_in start value (durable s))) current_is)
+        (λ p. ap (λ s. (step (put selector (flag (not s))) (disk_in start value (durable s))).may p) current_is)
+        λ _ it. (it.0, it.1, subst (IsCurrent start) it.0 current_is)
+  effect (pointed s) is current_is _ =
+      a_sync (pointed s) (finished s) is.0 refl λ _ it. (it.0, (it.1, it.2), subst (IsCurrent start) it.0 current_is)
+  effect (finished _) never _ _ = absurd never

@@ -1,0 +1,58 @@
+-- What the verdict promises of this program, in terms of the disk. Read this file, and Disk, Layout and World in specs/.
+from RattleGenerated.Prelude use ThisTarget
+mod Theorem ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+from Rattle.stele.contracts use main-guarantee
+from Rattle.stele.crate.proofs.Sound use acknowledged, crash_safe
+from Rattle.stele.specs.Protocol use HasFinished, Replacing
+from Rattle.stele.specs.World use Acknowledged, CrashSafe
+from Rattle.std.specs.Lemmas.Claims use at_the_last, kept_throughout
+from Rattle.std.specs.System.Files use Kept, WithFiles
+from RattleDenotation.Platform use Event
+from RattleDescriptions.Io.Sessions use AlwaysInSessions, Log, Throughout, no_calls
+from RattleDescriptions.Program use EndsInSessions
+from RattleGenerated.Logic.Special use Both
+from RattleGuarantees.Calls use calls_of
+from RattleGuarantees.Guarantee use AfterEachCall, OfCalls
+from std.Bool use false, true
+from std.List use List
+from std.Logic use inl, inr
+from std.Option use none
+from std.Path use refl, subst, ◌≡◌
+
+abbrev Always : Log → Type 0
+Always log = Kept Replacing log
+
+abbrev Ends {𝓁} : ℕ → Log → Type 0
+Ends status log = Both {𝓁, _, _} (Unit {0}) (status ≡ 0 → HasFinished log)
+
+-- What `main` claims. This fails if it loses a mark or a clause.
+its_claim {𝓁} : main-guarantee {𝓁} ≡ λ _. record {
+  always = AfterEachCall (AlwaysInSessions Always);
+  ensures = OfCalls (EndsInSessions Always (Ends {𝓁}));
+  may_panic = false;
+  total = none;
+  detaches = true;
+  limit = none;
+}
+its_claim = refl
+
+follows : (log : Log) → Throughout Always log → Replacing log
+follows log steps =
+    elim (at_the_last (WithFiles Replacing) log (kept_throughout Replacing log steps)) [
+      | inl empty ↦ subst Replacing empty tt
+      | inr it ↦ it.1
+    ]
+
+-- At every moment of every run, the calls so far leave the disk so that any crash gives the old value or the new one.
+pub survives_every_crash {𝓁} : (started : _) (events : List Event)
+    → (main-guarantee {𝓁} started).always events → CrashSafe (calls_of events)
+survives_every_crash _ _ (inl none_yet) = subst CrashSafe none_yet λ _ _ _ _ left. inl left
+survives_every_crash _ _ (inr (log, steps, is)) = subst CrashSafe is (crash_safe log (follows log steps))
+
+-- If it exits with 0, then no later crash can undo the new value, which is all 64 bytes that it was given.
+pub zero_means_durable {𝓁} : (started : _) (events : List Event)
+    → (main-guarantee {𝓁} started).ensures 0 events → Acknowledged (calls_of events)
+zero_means_durable _ _ (log, (steps, ends), is) =
+    subst Acknowledged is (acknowledged log (follows log steps) (ends.io refl))

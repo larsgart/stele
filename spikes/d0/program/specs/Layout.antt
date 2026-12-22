@@ -1,0 +1,56 @@
+-- Where the file keeps its places, and what recovery reads. This file is trusted.
+from Prim.Native.Nat use ℕ, suc, zero
+from Rattle.stele.specs.Disk use Op, Place, cell, maybe, put, selector
+from native.Bool use eqb, leb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+abbrev pub size : ℕ
+size = 64
+
+-- "value", ended by a zero.
+abbrev pub path : List ℕ
+path = [ 118, 97, 108, 117, 101, 0 ]
+
+abbrev pub flag : Bool → ℕ
+flag false = 0
+flag true = 1
+
+abbrev pub slot_of : ℕ → Bool
+slot_of zero = false
+slot_of (suc _) = true
+
+abbrev pub offset_of : Bool → ℕ
+offset_of false = 4096
+offset_of true = 8192
+
+abbrev pub fill : (slot : Bool) (from : ℕ) → List ℕ → List Op
+fill _ _ [] = []
+fill s i (x ∷ rest) = put (cell s i) x ∷ fill s (suc i) rest
+
+abbrev pub at_selector : List ℕ → Option (List Op)
+at_selector [ x ] = some [ put selector x ]
+at_selector _ = none
+
+-- What a write of these bytes at this offset does. We know of no other writes.
+abbrev pub places : (offset : ℕ) → List ℕ → Option (List Op)
+places offset bytes =
+    cond (eqb offset 0) (at_selector bytes)
+      (cond (leb (length bytes) 4096)
+        (cond (eqb offset 4096) (some (fill false 0 bytes))
+          (cond (eqb offset 8192) (some (fill true 0 bytes)) none))
+        none)
+
+abbrev pub unsure : List Op → List Op
+unsure [] = []
+unsure (put at x ∷ rest) = maybe at x ∷ unsure rest
+unsure (other ∷ rest) = other ∷ unsure rest
+
+abbrev pub read_slot : (Place → ℕ) → (slot : Bool) (from count : ℕ) → List ℕ
+read_slot _ _ _ zero = []
+read_slot w s i (suc n) = w (cell s i) ∷ read_slot w s (suc i) n
+
+abbrev pub recover : (Place → ℕ) → List ℕ
+recover w = read_slot w (slot_of (w selector)) 0 size
