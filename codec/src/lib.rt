@@ -1,0 +1,189 @@
+//! Turns a node into the bytes of its page, and back. `specs/Layout.antt` says how it is laid out.
+#![targets("x86_64-linux")]
+
+use tree::{Child, Node, PAGE};
+
+const LEAF: u8 = 1;
+const BRANCH: u8 = 2;
+
+// ---- Writing
+
+/// All the node's children have to be stored.
+pub fn encode(node: &Node) -> Vec<u8>
+    requires whole { specs.layout.IsWhole node.now }
+    requires fits { specs.layout.IsSmall node.now }
+    ensures has { specs.layout.Has result node.now }
+    ensures full { length result ≡ 4096 }
+{
+    let mut page = Vec::with_capacity(PAGE);
+    match node {
+        Node::Leaf(entries) => push_entries(&mut page, entries),
+        Node::Branch(children) => push_children(&mut page, children),
+    }
+    page.resize(PAGE, 0);
+    page
+}
+
+fn push_entries(page: &mut Vec<u8>, entries: &[(Vec<u8>, Vec<u8>)])
+    requires { specs.pages.sum (specs.tree.entry_sizes entries.now) ≤ 4093 }
+    ensures { page.new ≡ page.old ++ 1 ∷ specs.layout.size (length entries.now) ++ specs.layout.entries entries.now }
+{
+    page.push(LEAF);
+    push_size(page, entries.len());
+    for entry in entries {
+        push_entry(page, entry);
+    }
+}
+
+fn push_entry(page: &mut Vec<u8>, entry: &(Vec<u8>, Vec<u8>))
+    requires { 4 + length entry.now.0 + length entry.now.1 ≤ 4093 }
+    ensures { page.new ≡ page.old ++ specs.layout.entry entry.now }
+{
+    push_size(page, entry.0.len());
+    push_size(page, entry.1.len());
+    page.extend_from_slice(&entry.0);
+    page.extend_from_slice(&entry.1);
+}
+
+fn push_children(page: &mut Vec<u8>, children: &[(Vec<u8>, Child)])
+    requires stored { specs.layout.AreStored children.now }
+    requires small { specs.pages.sum (specs.tree.child_sizes children.now) ≤ 4093 }
+    ensures {
+        page.new ≡ page.old ++ 2 ∷ specs.layout.size (length children.now) ++ specs.layout.children children.now
+    }
+{
+    page.push(BRANCH);
+    push_size(page, children.len());
+    for child in children {
+        push_child(page, child);
+    }
+}
+
+fn push_child(page: &mut Vec<u8>, child: &(Vec<u8>, Child))
+    requires stored { specs.layout.IsStored child.now.1 }
+    requires small { 10 + length child.now.0 ≤ 4093 }
+    ensures { page.new ≡ page.old ++ specs.layout.child child.now }
+{
+    push_size(page, child.0.len());
+    page.extend_from_slice(&child.0);
+    push_page(page, &child.1);
+}
+
+fn push_size(page: &mut Vec<u8>, size: usize)
+    requires { size < 65536 }
+    ensures { page.new ≡ page.old ++ specs.layout.size size }
+{
+    page.push((size % 256) as u8);
+    page.push((size / 256) as u8);
+}
+
+fn push_page(page: &mut Vec<u8>, child: &Child)
+    requires { specs.layout.IsStored child.now }
+    ensures { page.new ≡ page.old ++ specs.bits.little_endian 8 (specs.layout.page_of child.now) }
+{
+    match child {
+        Child::Stored(number) => page.extend_from_slice(&number.to_le_bytes()),
+        Child::Loaded(_) => unreachable!(),
+    }
+}
+
+// ---- Reading. None if the page holds no node.
+
+pub fn decode(page: &[u8]) -> Option<Node>
+    ensures { (node : _) → result ≡ Some node → specs.layout.Has page.now node }
+{
+    let [kind, after @ ..] = page else {
+        return None;
+    };
+    let (count, rest) = take_size(after)?;
+    if *kind == LEAF {
+        return Some(Node::Leaf(take_entries(rest, count)?));
+    }
+    if *kind != BRANCH || count == 0 {
+        return None;
+    }
+    Some(Node::Branch(take_children(rest, count)?))
+}
+
+fn take_entries(bytes: &[u8], count: usize) -> Option<Vec<(Vec<u8>, Vec<u8>)>>
+    ensures {
+        (own : _) → result ≡ Some own
+        → (length own ≡ count) × (rest : List ℕ) × (bytes.now ≡ specs.layout.entries own ++ rest)
+    }
+{
+    let mut own = Vec::new();
+    let mut rest = bytes;
+    while own.len() < count {
+        let (entry, after) = take_entry(rest)?;
+        own.push(entry);
+        rest = after;
+    }
+    Some(own)
+}
+
+fn take_entry(bytes: &[u8]) -> Option<((Vec<u8>, Vec<u8>), &[u8])>
+    ensures { (out : _) → result ≡ Some out → bytes.now ≡ specs.layout.entry out.0 ++ out.1.now }
+{
+    let (key_size, rest) = take_size(bytes)?;
+    let (value_size, rest) = take_size(rest)?;
+    let (key, rest) = take(rest, key_size)?;
+    let (value, rest) = take(rest, value_size)?;
+    Some(((key.to_vec(), value.to_vec()), rest))
+}
+
+fn take_children(bytes: &[u8], count: usize) -> Option<Vec<(Vec<u8>, Child)>>
+    ensures {
+        (own : _) → result ≡ Some own
+        → (length own ≡ count) × specs.layout.AreStored own
+          × (rest : List ℕ) × (bytes.now ≡ specs.layout.children own ++ rest)
+    }
+{
+    let mut own = Vec::new();
+    let mut rest = bytes;
+    while own.len() < count {
+        let (child, after) = take_child(rest)?;
+        own.push(child);
+        rest = after;
+    }
+    Some(own)
+}
+
+fn take_child(bytes: &[u8]) -> Option<((Vec<u8>, Child), &[u8])>
+    ensures {
+        (out : _) → result ≡ Some out
+        → specs.layout.IsStored out.0.1 × (bytes.now ≡ specs.layout.child out.0 ++ out.1.now)
+    }
+{
+    let (key_size, rest) = take_size(bytes)?;
+    let (key, rest) = take(rest, key_size)?;
+    let (page, rest) = take_page(rest)?;
+    Some(((key.to_vec(), Child::Stored(page)), rest))
+}
+
+fn take(bytes: &[u8], count: usize) -> Option<(&[u8], &[u8])>
+    ensures {
+        (out : _) → result ≡ Some out → (length out.0.now ≡ count) × (bytes.now ≡ out.0.now ++ out.1.now)
+    }
+{
+    if bytes.len() < count { None } else { Some(bytes.split_at(count)) }
+}
+
+fn take_size(bytes: &[u8]) -> Option<(usize, &[u8])>
+    ensures { (out : _) → result ≡ Some out → bytes.now ≡ specs.layout.size out.0 ++ out.1.now }
+{
+    let [low, high, rest @ ..] = bytes else {
+        return None;
+    };
+    Some((*low as usize + *high as usize * 256, rest))
+}
+
+fn take_page(bytes: &[u8]) -> Option<(u64, &[u8])>
+    ensures {
+        (out : _) → result ≡ Some out → (out.0 < 2 ^ 64) × (bytes.now ≡ specs.bits.little_endian 8 out.0 ++ out.1.now)
+    }
+{
+    let [a, b, c, d, e, f, g, h, rest @ ..] = bytes else {
+        return None;
+    };
+    Some((u64::from_le_bytes([*a, *b, *c, *d, *e, *f, *g, *h]), rest))
+}

@@ -1,0 +1,125 @@
+-- Facts about the layout.
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.codec.specs.Layout use
+    AreStored, Has, IsSmall, IsStored, IsWhole, child, children, entries, entry, page_of, size, written
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.tree.specs.Map use Key
+from Rattle.tree.specs.Pages use sum
+from Rattle.tree.specs.Tree use Children, Entries, child_sizes, entry_sizes
+from Rattle.tree.types use
+    Branch, Leaf, nodes-Child as Child, nodes-Node as Node, nodes-Node-Branch-pair-list-back as copy,
+    nodes-Node-Branch-pair-list-view as children_in
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use List, [], drop, length, take, refl, ℕ, ⊤, ◌*◌, ◌++◌, ◌+◌, ◌∷◌, ◌≡◌, ◌≤◌
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+ruleset default_tactic = (auto, append-nil, append_assoc)
+
+pub length-append : (a b : List ℕ) → length (a ++ b) ≡ length a + length b
+length-append [] b = omega
+length-append (x ∷ rest) b = let more = length-append rest b in omega
+
+pub entry-length : (it : Key × Key) → length (entry it) ≡ 4 + length it.0 + length it.1
+entry-length it = let joined = length-append it.0 it.1 in omega
+
+pub entries-length : (own : Entries) → length (entries own) ≡ sum (entry_sizes own)
+entries-length [] = refl
+entries-length (it ∷ rest) =
+    let joined = length-append (entry it) (entries rest) in
+    let first = entry-length it in
+    let more = entries-length rest in
+    omega
+
+pub child-length : (it : Key × Child) → length (child it) ≡ 10 + length it.0
+child-length it = let joined = length-append it.0 (little_endian 8 (page_of it.1)) in omega
+
+pub children-length : (own : Children) → length (children own) ≡ sum (child_sizes own)
+children-length [] = refl
+children-length (it ∷ rest) =
+    let joined = length-append (child it) (children rest) in
+    let first = child-length it in
+    let more = children-length rest in
+    omega
+
+pub few-entries : (own : Entries) → 4 * length own ≤ sum (entry_sizes own)
+few-entries [] = omega
+few-entries (it ∷ rest) = let more = few-entries rest in omega
+
+pub few-children : (own : Children) → 10 * length own ≤ sum (child_sizes own)
+few-children [] = omega
+few-children (it ∷ rest) = let more = few-children rest in omega
+
+pub entries-one-more : (own : Entries) (it : Key × Key) → entries (own ++ it ∷ []) ≡ entries own ++ entry it
+entries-one-more [] it = append-nil (entry it)
+entries-one-more (first ∷ rest) it =
+    ap (λ more. entry first ++ more) (entries-one-more rest it) ∙ sym (append_assoc (entry first) (entries rest) (entry it))
+
+pub children-one-more : (own : Children) (it : Key × Child) → children (own ++ it ∷ []) ≡ children own ++ child it
+children-one-more [] it = append-nil (child it)
+children-one-more (first ∷ rest) it =
+    ap (λ more. child first ++ more) (children-one-more rest it) ∙ sym (append_assoc (child first) (children rest) (child it))
+
+pub stored-one-more : (own : Children) (it : Key × Child) → AreStored own → IsStored it.1 → AreStored (own ++ it ∷ [])
+stored-one-more [] _ _ last = (last, tt)
+stored-one-more (_ ∷ rest) it (first, more) last = (first, stored-one-more rest it more last)
+
+pub joined : (count : ℕ) (bytes : List ℕ) → bytes ≡ take count bytes ++ drop count bytes
+joined zero _ = refl
+joined (suc _) [] = refl
+joined (suc count) (byte ∷ rest) = ap (λ it. byte ∷ it) (joined count rest)
+
+pub taken-length : (count : ℕ) (bytes : List ℕ) → count ≤ length bytes → length (take count bytes) ≡ count
+taken-length zero _ _ = refl
+taken-length (suc _) [] fits = absurd (omega)
+taken-length (suc count) (_ ∷ rest) fits = ap suc (taken-length count rest (omega))
+
+pub take-front : (front bytes : List ℕ) (count : ℕ) → bytes ≡ front → length front ≤ count → take count bytes ≡ front
+take-front front bytes count is fits = all count bytes (subst (λ it. length it ≤ count) (sym is) fits) ∙ is
+  where
+    all : (count : ℕ) (bytes : List ℕ) → length bytes ≤ count → take count bytes ≡ bytes
+    all zero [] _ = refl
+    all zero (_ ∷ _) far = absurd (omega)
+    all (suc _) [] _ = refl
+    all (suc count) (byte ∷ rest) fits = ap (λ it. byte ∷ it) (all count rest (omega))
+
+-- Rattle keeps a branch's children in a list of its own.
+abbrev pub make_branch : Children → Node
+make_branch own = Branch (copy own)
+
+pub in-copy : (own : Children) → children_in (copy own) ≡ own
+in-copy [] = refl
+in-copy (it ∷ rest) = ap (λ more. it ∷ more) (in-copy rest)
+
+pub leaf-is-small : (node : Node) (own : Entries) → node ≡ Leaf own → IsSmall node → sum (entry_sizes own) ≤ 4093
+leaf-is-small _ _ is small = subst IsSmall is small
+
+pub branch-is-small :
+    (node : Node) (own : Children) → node ≡ make_branch own → IsSmall node → sum (child_sizes own) ≤ 4093
+branch-is-small _ own is small = subst (λ it. sum (child_sizes it) ≤ 4093) (in-copy own) (subst IsSmall is small)
+
+pub branch-is-whole : (node : Node) (own : Children) → node ≡ make_branch own → IsWhole node → AreStored own
+branch-is-whole _ own is whole = subst AreStored (in-copy own) (subst IsWhole is whole)
+
+abbrev pub body : Children → List ℕ
+body own = 2 ∷ size (length own) ++ children own
+
+pub written-branch : (own : Children) → written (make_branch own) ≡ body own
+written-branch own = ap body (in-copy own)
+
+pub written-length : (node : Node) → IsSmall node → length (written node) ≤ 4096
+written-length (Leaf own) small = let is = entries-length own in omega
+written-length (Branch own) small = let is = children-length (children_in own) in omega
+
+-- What a node's page holds.
+pub padded :
+    (node : Node) (bytes zeros : List ℕ) → IsWhole node → IsSmall node → bytes ≡ take 4096 (written node) ++ zeros
+    → Has bytes node
+padded node bytes zeros whole small is =
+    (whole, zeros, is ∙ ap (λ it. it ++ zeros) (take-front (written node) (written node) 4096 refl (written-length node small)))
+
+pub has-branch :
+    (page rest : List ℕ) (own : Children) → page ≡ body own ++ rest → AreStored own → Has page (make_branch own)
+has-branch page rest own is stored =
+    (subst AreStored (sym (in-copy own)) stored, rest, is ∙ ap (λ it. it ++ rest) (sym (written-branch own)))

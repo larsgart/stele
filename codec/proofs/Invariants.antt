@@ -1,0 +1,36 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.codec.crate.given use
+    push_children-given, push_entries-given, take_children-given, take_entries-given
+from Rattle.codec.specs.Layout use AreStored, children, entries, size
+from Rattle.tree.specs.Pages use sum
+from Rattle.tree.specs.Tree use child_sizes, entry_sizes
+from RattleGenerated.Prelude use length, ◌++◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌-◌
+
+abbrev pub push_entries {𝓁} : push_entries-given {𝓁, _}
+push_entries = record {
+  loop-entry = λ now.
+    (now.page.old ++ entries now.entry-iterator
+      ≡ now.args.page.old ++ 1 ∷ size (length now.entries.now) ++ entries now.entries.now)
+    × (sum (entry_sizes now.entry-iterator) ≤ 4093);
+}
+
+abbrev pub push_children {𝓁} : push_children-given {𝓁, _}
+push_children = record {
+  loop-child = λ now.
+    (now.page.old ++ children now.child-iterator
+      ≡ now.args.page.old ++ 2 ∷ size (length now.children.now) ++ children now.children.now)
+    × (sum (child_sizes now.child-iterator) ≤ 4093) × AreStored now.child-iterator;
+}
+
+abbrev pub take_entries {𝓁} : take_entries-given {𝓁, _}
+take_entries = record {
+  loop-own = λ now. (length now.own ≤ now.count) × (now.bytes.now ≡ entries now.own ++ now.rest.now);
+}
+
+abbrev pub take_children {𝓁} : take_children-given {𝓁, _}
+take_children = record {
+  loop-own = λ now.
+    (length now.own ≤ now.count) × (now.bytes.now ≡ children now.own ++ now.rest.now) × AreStored now.own;
+}

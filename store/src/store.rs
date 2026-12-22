@@ -4,11 +4,13 @@
 //! free. No list of the free pages is kept on disk: opening the store walks the tree, and what it doesn't meet is free.
 
 use crate::disk::FileDisk;
-use crate::node::{MAX_KEY, MAX_VALUE, PAGE, decode, encode, number};
 use crate::{Error, Result};
 use commit::Disk;
 use tree::{nodes, removing, scanning};
-use tree::{Child, Node, Pages};
+use tree::{Child, Node, PAGE, Pages};
+
+const MAX_KEY: usize = 512;
+const MAX_VALUE: usize = 1024;
 
 const MAGIC: &[u8] = b"stele\0\0\x01";
 const FIRST_NODE: u64 = 3;
@@ -52,7 +54,7 @@ impl<D: Disk<Error = Error>> Pages for PagedFile<D> {
         }
         let mut bytes = vec![0; PAGE];
         self.disk.read(page as usize * PAGE, &mut bytes)?;
-        decode(&bytes)
+        codec::decode(&bytes).ok_or(Error::Corrupt("a page is no node"))
     }
 
     fn take(&mut self, page: u64) -> Result<Node> {
@@ -251,7 +253,7 @@ impl<D: Disk<Error = Error>> Store<D> {
                 self.file.pages - 1
             }
         };
-        written.push((page as usize, encode(&node)));
+        written.push((page as usize, codec::encode(&node)));
         page
     }
 
@@ -378,4 +380,12 @@ fn is_below(key: &[u8], high: Option<&[u8]>) -> bool {
 
 fn description(selector: bool) -> usize {
     if selector { 2 } else { 1 }
+}
+
+fn number(bytes: &[u8]) -> u64 {
+    let mut number = 0;
+    for &byte in bytes.iter().rev() {
+        number = number * 256 + byte as u64;
+    }
+    number
 }

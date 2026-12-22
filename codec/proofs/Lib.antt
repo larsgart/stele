@@ -1,0 +1,88 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+pub mod Layout
+pub mod Unique
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.codec.crate.needs use
+    decode-returns-goal, encode-push_children-requires-clause-small-goal,
+    encode-push_children-requires-clause-stored-goal, encode-returns-clause-has-goal,
+    take-returns-goal, take_children-loop-own-preserved-goal
+from Rattle.codec.crate.proofs.Layout use
+    body, branch-is-small, branch-is-whole, children-one-more, entries-one-more, few-children, few-entries, has-branch,
+    in-copy, joined, make_branch, padded, stored-one-more, taken-length, written-branch
+from Rattle.codec.specs.Layout use AreStored, Has, child, children, size, written
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_copies
+from Rattle.tree.specs.Pages use sum
+from Rattle.tree.specs.Tree use child_sizes
+from Rattle.tree.types use Leaf
+from RattleGenerated.Prelude use List, [], drop, length, take, ℕ, ◌++◌, ◌∷◌, ◌≡◌, ◌≤◌, inl, inr
+from std.Path use ap, subst, sym, ◌∙◌
+from native.List use lengths
+from std.List use append-nil, append_assoc
+pub ruleset default_tactic = (auto, append-nil, append_assoc, entries-one-more, children-one-more, few-entries, few-children)
+
+pub take-returns {𝓁} : take-returns-goal {𝓁}
+take-returns known out is = elim known.if-len-count.branch [
+  | inl way ↦ absurd (grind only (way.value-is, is))
+  | inr way ↦
+    let same : way.split_at.result ≡ out = grind only (way.value-is, is) in
+    let fits : known.args.count ≤ length known.args.bytes.now = grind only (way.if-len-count.is, known.len.ensures.value) in
+    subst (λ it. (length it.0.now ≡ known.args.count) × (known.args.bytes.now ≡ it.0.now ++ it.1.now)) same
+      (ap length way.split_at.ensures.front ∙ taken-length known.args.count known.args.bytes.now fits,
+        joined known.args.count known.args.bytes.now
+          ∙ sym (ap (λ it. it ++ way.split_at.result.1.now) way.split_at.ensures.front
+            ∙ ap (λ it. take known.args.count known.args.bytes.now ++ it) way.split_at.ensures.rest))
+]
+
+pub encode-push_children-requires-clause-stored {𝓁} : encode-push_children-requires-clause-stored-goal {𝓁}
+encode-push_children-requires-clause-stored known =
+    subst AreStored (sym known.deref-in-Branch.ensures.value)
+      (branch-is-whole known.args.node.now known.in-Branch.field-0 known.in-Branch.is known.requires.whole)
+
+pub encode-push_children-requires-clause-small {𝓁} : encode-push_children-requires-clause-small-goal {𝓁}
+encode-push_children-requires-clause-small known =
+    subst (λ it. sum (child_sizes it) ≤ 4093) (sym known.deref-in-Branch.ensures.value)
+      (branch-is-small known.args.node.now known.in-Branch.field-0 known.in-Branch.is known.requires.fits)
+
+pub encode-returns-clause-has {𝓁} : encode-returns-clause-has-goal {𝓁}
+encode-returns-clause-has known =
+    let node = known.args.node.now in
+    let page-is : known.match-node.page ≡ written node = elim known.match-node.branch [
+      | inl way ↦ grind only (way.page-is, way.push_entries.ensures.value, way.deref.ensures.value, way.in-Leaf.is,
+          known.with_capacity-page.ensures.value)
+      | inr way ↦
+        let is : known.match-node.page ≡ body way.in-Branch.field-0 =
+          grind only (way.page-is, way.push_children.ensures.value, way.deref-in-Branch.ensures.value,
+            known.with_capacity-page.ensures.value) in
+        is ∙ sym (written-branch way.in-Branch.field-0) ∙ sym (ap written way.in-Branch.is)
+    ] in
+    let zeros = known.resize.ensures.value in
+    padded node known.borrow-resize.new zeros.0 known.requires.whole known.requires.fits
+      (zeros.2 ∙ ap (λ it. take 4096 it ++ zeros.0) page-is)
+
+pub take_children-loop-own-preserved {𝓁} : take_children-loop-own-preserved-goal {𝓁}
+take_children-loop-own-preserved known =
+    let own = known.loop-own.own in
+    let out = known.in_ok-child.field-0 in
+    let now = known.loop-own.invariant in
+    let read = known.take_child-child.ensures.value out known.in_ok-child.is in
+    let more : known.borrow-push.new ≡ own ++ out.0 ∷ [] = known.push.ensures.value in
+    (grind only (more, known.len.ensures.value, known.loop-own-test.is, lengths),
+      now.1 ∙ ap (λ it. children own ++ it) read.1 ∙ sym (append_assoc (children own) (child out.0) out.1.now)
+        ∙ ap (λ it. it ++ out.1.now) (sym (ap children more ∙ children-one-more own out.0)),
+      subst AreStored (sym more) (stored-one-more own out.0 now.2 read.0))
+
+pub decode-returns {𝓁} : decode-returns-goal {𝓁}
+decode-returns known node is =
+    let own = known.in_ok-take_children.field-0 in
+    let head = known.in_ok-count.field-0 in
+    let read = known.take_children.ensures.value own known.in_ok-take_children.is in
+    let tail : drop 1 known.args.page.now ≡ size (length own) ++ children own ++ read.2 =
+      known.middle-after.ensures.rest ∙ known.take_size-count.ensures.value head known.in_ok-count.is
+      ∙ ap (λ it. size head.0 ++ it) read.3 ∙ ap (λ it. size it ++ children own ++ read.2) (sym read.0) in
+    let node-is : make_branch own ≡ node = grind only (is) in
+    subst (Has known.args.page.now) node-is
+      (has-branch known.args.page.now read.2 own
+        (known.element-page.starts ∙ ap (λ it. it ∷ drop 1 known.args.page.now) known.if-kind-ne2.is
+          ∙ ap (λ it. 2 ∷ it) tail)
+        read.1)

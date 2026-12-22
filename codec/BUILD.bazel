@@ -1,0 +1,11 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Proved: a page gives back the node that was written to it.
+rattle_library(
+    name = "codec",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//tree",
+        "@rattle//library/std",
+    ],
+)

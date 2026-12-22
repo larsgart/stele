@@ -4,7 +4,6 @@
 //! byte to point at that description, and syncs again. So a crash finds the old tree or the new one.
 
 pub mod disk;
-pub mod node;
 pub mod store;
 
 pub use crate::disk::FileDisk;

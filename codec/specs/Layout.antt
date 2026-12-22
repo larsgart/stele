@@ -1,0 +1,57 @@
+-- How a node is laid out in its page: its kind, how many entries it has, and each entry. Numbers are little-endian.
+
+from Rattle.tree.specs.Tree use Children, Entries, child_sizes, entry_sizes
+from Rattle.tree.specs.Map use Key
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.tree.specs.Pages use sum
+from Rattle.tree.types use
+    Branch, Leaf, Loaded, Stored, nodes-Child as Child, nodes-Node as Node, nodes-Node-Branch-pair-list-view as children_in
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use List, [], length, ℕ, ⊤, ◌≤◌, ◌%◌, ◌++◌, ◌/◌, ◌∷◌, ◌≡◌, ◌<◌, ◌^◌
+
+-- In 2 bytes. The second takes all that is left, so no two sizes look alike, also if one is too large.
+abbrev pub size : ℕ → List ℕ
+size n = n % 256 ∷ n / 256 ∷ []
+
+abbrev pub entry : Key × Key → List ℕ
+entry it = size (length it.0) ++ size (length it.1) ++ it.0 ++ it.1
+
+abbrev pub entries : Entries → List ℕ
+entries [] = []
+entries (it ∷ rest) = entry it ++ entries rest
+
+-- A child has to have a page.
+abbrev pub page_of : Child → ℕ
+page_of (Stored page) = page
+page_of (Loaded _) = 0
+
+abbrev pub child : Key × Child → List ℕ
+child it = size (length it.0) ++ it.0 ++ little_endian 8 (page_of it.1)
+
+abbrev pub children : Children → List ℕ
+children [] = []
+children (it ∷ rest) = child it ++ children rest
+
+abbrev pub written : Node → List ℕ
+written (Leaf own) = 1 ∷ size (length own) ++ entries own
+written (Branch own) = 2 ∷ size (length (children_in own)) ++ children (children_in own)
+
+abbrev pub IsStored : Child → Type 0
+IsStored (Stored page) = page < 2 ^ 64
+IsStored (Loaded _) = ⊥
+
+abbrev pub AreStored : Children → Type 0
+AreStored [] = ⊤
+AreStored (it ∷ rest) = IsStored it.1 × AreStored rest
+
+abbrev pub IsWhole : Node → Type 0
+IsWhole (Leaf _) = ⊤
+IsWhole (Branch own) = AreStored (children_in own)
+
+abbrev pub IsSmall : Node → Type 0
+IsSmall (Leaf own) = sum (entry_sizes own) ≤ 4093
+IsSmall (Branch own) = sum (child_sizes (children_in own)) ≤ 4093
+
+-- The page has this node, and then anything. `proofs/Unique.antt`: it has no other.
+abbrev pub Has : List ℕ → Node → Type 0
+Has page node = IsWhole node × (rest : List ℕ) × (page ≡ written node ++ rest)
