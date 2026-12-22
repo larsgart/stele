@@ -2,7 +2,7 @@
 
 An embedded, transactional key-value store with indexes, written and verified in
 [Rattle](https://github.com/anthropics/rattle). Research: the store works and is tested, but only D0's small
-program and the store's page code are proved.
+program, and finding and putting in the store's tree, are proved.
 
 - **Scope:** ordered map, ACID transactions with one writer, secondary indexes. No SQL, no planner, no replication.
 - **Design:** a copy-on-write B+tree whose root is switched by one small write, as in LMDB.
@@ -36,8 +36,8 @@ them) and `proofs/Theorem.antt` (what is promised). The checker reads the rest.
 
 ## D1
 
-`store/` is the B+tree store: get, put, delete, ordered scans, commit and rollback. **It isn't proved,** apart from its page
-code (D2). `./check.sh` builds it and runs 30,000 random histories against a plain map. That takes about a minute, and the
+`store/` is the B+tree store: get, put, delete, ordered scans, commit and rollback. **It isn't proved,** apart from part of its
+tree (D2). `./check.sh` builds it and runs 30,000 random histories against a plain map. That takes about a minute, and the
 first run some minutes more, to verify Rattle's standard library.
 
 - **Tested:** the simulated disk follows D0's assumptions. It cuts commits off at any write or sync, fails syncs, and
@@ -50,17 +50,21 @@ first run some minutes more, to verify Rattle's standard library.
 
 ## D2, in progress
 
-`tree/` is the store's page code, verified. To trust it, read `specs/Map.antt`, `specs/Pages.antt` and the contracts in
-`src/lib.rt`.
+`tree/` is the store's tree in memory. Finding and putting are verified. To trust that, read `specs/Map.antt`,
+`specs/Pages.antt`, `specs/Tree.antt`, and the contracts in `src/lib.rt` and `src/nodes.rt`.
 
 - **Proved, of one page:** finding, putting and removing an entry do to a leaf what they do to a sorted map, and keep it
   sorted. A branch routes a key to the child that has it. A page that is too full splits into two that fit, neither
   empty.
+- **Proved, of the whole tree:** `get` finds what the sorted map of all its entries has. `put_root` gives a tree with
+  exactly the entries that putting into that map gives, and says rightly whether the key is new. The tree stays sound:
+  its leaves are equally deep, its keys are in order, and every node fits in a page.
 - **Proved, of the definitions:** they describe a map (`proofs/Laws.antt`). What was put is found, what was removed
   isn't, and no other key changes.
-- **Not proved yet:** the tree over many pages, so put and delete through branches, joining pages, and scans. The store
-  isn't proved to call the page code as its contracts ask, such as with sorted entries. That code is
-  `tree/src/nodes.rt`, which the build marks as unproved.
+- **Not proved yet:** removing from the whole tree, joining nodes, and scans. That is `src/removing.rt` and
+  `src/scanning.rt`, which the build marks as unproved.
+- **Not covered:** that `get` and `put_root` end, or that they succeed. If they fail, the error came from reading a page.
+  The store isn't proved to call the tree as its contracts ask, nor to read pages as they ask.
 
 ## License
 

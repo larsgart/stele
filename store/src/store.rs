@@ -6,7 +6,7 @@
 use crate::disk::{Disk, FileDisk};
 use crate::node::{MAX_KEY, MAX_VALUE, PAGE, decode, encode, number};
 use crate::{Error, Result};
-use tree::nodes;
+use tree::{nodes, removing, scanning};
 use tree::{Child, Node, Pages};
 
 const MAGIC: &[u8] = b"stele\0\0\x01";
@@ -155,7 +155,7 @@ impl<D: Disk> Store<D> {
     pub fn scan(&mut self, from: &[u8], limit: usize) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
         self.check()?;
         let mut found = Vec::new();
-        nodes::scan(&self.root, from, limit, &mut found, &mut self.file)?;
+        scanning::scan(&self.root, from, limit, &mut found, &mut self.file)?;
         Ok(found)
     }
 
@@ -187,7 +187,7 @@ impl<D: Disk> Store<D> {
             return Ok(false);
         }
         self.changed = true;
-        match nodes::remove_root(self.root.take(), key, &mut self.file) {
+        match removing::remove_root(self.root.take(), key, &mut self.file) {
             Ok((root, was_there)) => {
                 self.root = root;
                 self.entries -= was_there as u64;

@@ -1,0 +1,60 @@
+//! Listing the entries in order.
+
+use crate::nodes::{Child, Node, Pages};
+use crate::{rank, route};
+
+/// Adds the first entries from this key on, until there are `limit` of them.
+pub fn scan<P: Pages>(
+    root: &Option<Child>,
+    from: &[u8],
+    limit: usize,
+    found: &mut Vec<(Vec<u8>, Vec<u8>)>,
+    pages: &mut P,
+) -> Result<(), P::Error> {
+    match root {
+        None => Ok(()),
+        Some(child) => scan_child(child, from, limit, found, pages),
+    }
+}
+
+fn scan_child<P: Pages>(
+    child: &Child,
+    from: &[u8],
+    limit: usize,
+    found: &mut Vec<(Vec<u8>, Vec<u8>)>,
+    pages: &mut P,
+) -> Result<(), P::Error> {
+    match child {
+        Child::Stored(page) => {
+            let node = pages.load(*page)?;
+            scan_under(&node, from, limit, found, pages)
+        }
+        Child::Loaded(node) => scan_under(node, from, limit, found, pages),
+    }
+}
+
+fn scan_under<P: Pages>(
+    node: &Node,
+    from: &[u8],
+    limit: usize,
+    found: &mut Vec<(Vec<u8>, Vec<u8>)>,
+    pages: &mut P,
+) -> Result<(), P::Error> {
+    match node {
+        Node::Leaf(entries) => {
+            let mut at = rank(entries, from);
+            while at < entries.len() && found.len() < limit {
+                found.push((entries[at].0.to_vec(), entries[at].1.to_vec()));
+                at += 1;
+            }
+        }
+        Node::Branch(children) => {
+            let mut at = route(children, from);
+            while at < children.len() && found.len() < limit {
+                scan_child(&children[at].1, from, limit, found, pages)?;
+                at += 1;
+            }
+        }
+    }
+    Ok(())
+}

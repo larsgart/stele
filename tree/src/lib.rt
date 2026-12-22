@@ -2,6 +2,8 @@
 #![targets("x86_64-linux")]
 
 pub mod nodes;
+pub mod removing;
+pub mod scanning;
 
 pub use crate::nodes::{Child, Node, Pages};
 

@@ -1,8 +1,12 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Rattle.tree.crate.given use cut-given, is_less-given, rank-given, route-given
+from Rattle.tree.crate.given use
+    nodes-child_sizes-given, nodes-entry_sizes-given, nodes-put_branch-given, nodes-put_child-given, nodes-put_root-given,
+    nodes-put_under-given, nodes-get-given, nodes-get_branch-given, nodes-get_under-given, nodes-get_child-given, cut-given, is_less-given, rank-given, route-given
+from Rattle.tree.crate.proofs.Shapes use pred
 from Rattle.tree.specs.Pages use sum
+from Rattle.tree.specs.Tree use child_sizes, entry_sizes
 from Rattle.tree.specs.Map use floor, less, rank as rank_of
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
@@ -43,4 +47,55 @@ cut = record {
     (now.total ≡ sum now.sizes.now) × (now.below ≡ sum (take now.at now.sizes.now))
     × (now.at < length now.sizes.now) × (2 * now.below ≤ now.total + 1540);
   loop-below-measure = λ now. length now.sizes - now.at;
+}
+
+-- A child is one level lower.
+abbrev pub nodes-get_under {𝓁} : (generics : _) → (ghosts : _) → nodes-get_under-given {𝓁} generics ghosts
+nodes-get_under _ ghosts = record { get_branch-ghosts = record { height = pred ghosts.height } }
+
+abbrev pub nodes-get_branch {𝓁} : (generics : _) → (ghosts : _) → nodes-get_branch-given {𝓁} generics ghosts
+nodes-get_branch _ ghosts = record { get_child-ghosts = record { height = ghosts.height } }
+
+abbrev pub nodes-get_child {𝓁} : (generics : _) → (ghosts : _) → nodes-get_child-given {𝓁} generics ghosts
+nodes-get_child _ ghosts = record {
+  get_under-ghosts = record { height = ghosts.height };
+  get_under-in-Loaded-ghosts = record { height = ghosts.height };
+}
+
+abbrev pub nodes-get {𝓁} : (generics : _) → (ghosts : _) → nodes-get-given {𝓁} generics ghosts
+nodes-get _ ghosts = record { get_child-ghosts = record { height = ghosts.height } }
+
+abbrev pub nodes-put_root {𝓁} : (generics : _) → (ghosts : _) → nodes-put_root-given {𝓁} generics ghosts
+nodes-put_root _ ghosts = record {
+  put_under-halves-ghosts = λ _. record { file = ghosts.file; height = ghosts.height };
+}
+
+abbrev pub nodes-put_under {𝓁} : (generics : _) → (ghosts : _) → nodes-put_under-given {𝓁} generics ghosts
+nodes-put_under _ ghosts = record {
+  put_branch-ghosts = λ _. record { file = ghosts.file; height = pred ghosts.height };
+}
+
+abbrev pub nodes-put_branch {𝓁} : (generics : _) → (ghosts : _) → nodes-put_branch-given {𝓁} generics ghosts
+nodes-put_branch _ ghosts = record {
+  put_child-is_new-ghosts = λ _. record { file = ghosts.file; height = ghosts.height };
+  split_branch-ghosts = λ _. record { file = ghosts.file; height = ghosts.height };
+}
+
+abbrev pub nodes-put_child {𝓁} : (generics : _) → (ghosts : _) → nodes-put_child-given {𝓁} generics ghosts
+nodes-put_child _ ghosts = record {
+  put_under-halves-ghosts = record { file = ghosts.file; height = ghosts.height };
+}
+
+abbrev pub nodes-entry_sizes {𝓁} : nodes-entry_sizes-given {𝓁, _}
+nodes-entry_sizes = record {
+  loop-entry = λ now.
+    (now.sizes ++ entry_sizes now.entry-iterator ≡ entry_sizes now.entries.now)
+    × (now.total + sum (entry_sizes now.entry-iterator) ≡ sum (entry_sizes now.entries.now));
+}
+
+abbrev pub nodes-child_sizes {𝓁} : nodes-child_sizes-given {𝓁, _}
+nodes-child_sizes = record {
+  loop-child = λ now.
+    (now.sizes ++ child_sizes now.child-iterator ≡ child_sizes now.children.now)
+    × (now.total + sum (child_sizes now.child-iterator) ≡ sum (child_sizes now.children.now));
 }

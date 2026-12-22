@@ -1,0 +1,182 @@
+-- Which entries a tree has, and when it is sound. `file` says which node each page holds, and a tree's height counts the
+-- branches above each leaf.
+
+from Rattle.tree.specs.Map use Key, Sorted, StartsEmpty, less, put
+from Rattle.tree.specs.Pages use sum
+from Rattle.tree.types use
+    Branch, Leaf, Loaded, Stored, nodes-Child as Child, nodes-Node as Node, nodes-Node-Branch-pair-list-view as children_in
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use append-nil, append_assoc, map
+from std.Path use ap, subst, sym, ◌∙◌
+
+abbrev pub Entries : Type 0
+Entries = List (Key × Key)
+
+abbrev pub Children : Type 0
+Children = List (Key × Child)
+
+abbrev pub File : Type 0
+File = ℕ → Node
+
+abbrev pub node_of : File → Child → Node
+node_of file (Stored page) = file page
+node_of file (Loaded node) = node
+
+-- The entries of all the children, in order.
+abbrev pub gather : (Child → Entries) → Children → Entries
+gather _ [] = []
+gather inside (child ∷ rest) = inside child.1 ++ gather inside rest
+
+-- The entries of a node that has this many levels of branches.
+abbrev pub entries_of : File → ℕ → Node → Entries
+entries_of _ zero (Leaf entries) = entries
+entries_of _ zero (Branch _) = []
+entries_of _ (suc _) (Leaf _) = []
+entries_of file (suc height) (Branch children) =
+    gather (λ child. entries_of file height (node_of file child)) (children_in children)
+
+abbrev pub inside : File → ℕ → Child → Entries
+inside file height child = entries_of file height (node_of file child)
+
+-- All of these keys are less than this one.
+abbrev pub Before : Entries → Key → Type 0
+Before [] _ = ⊤
+Before (entry ∷ rest) key = (less entry.0 key ≡ true) × Before rest key
+
+-- None of these keys is less than this one.
+abbrev pub From : Key → Entries → Type 0
+From _ [] = ⊤
+From key (entry ∷ rest) = (less entry.0 key ≡ false) × From key rest
+
+abbrev pub BeforeNext : Entries → Children → Type 0
+BeforeNext _ [] = ⊤
+BeforeNext entries (next ∷ _) = Before entries next.0
+
+-- A child has the keys from its own up to the next child's.
+abbrev pub Divided : (Child → Entries) → Children → Type 0
+Divided _ [] = ⊤
+Divided inside (child ∷ rest) =
+    From child.0 (inside child.1) × BeforeNext (inside child.1) rest × Divided inside rest
+
+abbrev pub Each : (Child → Type 0) → Children → Type 0
+Each _ [] = ⊤
+Each Is (child ∷ rest) = Is child.1 × Each Is rest
+
+-- Keys have at most 512 bytes, and values 1,024.
+abbrev pub Short : Entries → Type 0
+Short [] = ⊤
+Short (entry ∷ rest) = (length entry.0 ≤ 512) × (length entry.1 ≤ 1024) × Short rest
+
+abbrev pub ShortKeys : Children → Type 0
+ShortKeys [] = ⊤
+ShortKeys (child ∷ rest) = (length child.0 ≤ 512) × ShortKeys rest
+
+-- The bytes that each takes in its page.
+abbrev pub entry_sizes : Entries → List ℕ
+entry_sizes [] = []
+entry_sizes (entry ∷ rest) = (4 + length entry.0 + length entry.1) ∷ entry_sizes rest
+
+abbrev pub child_sizes : Children → List ℕ
+child_sizes [] = []
+child_sizes (child ∷ rest) = (10 + length child.0) ∷ child_sizes rest
+
+-- Sound, but maybe too full for a page.
+pub record IsLeaf (entries : Entries) : Type 0 where
+  pub sorted : Sorted entries
+  pub short : Short entries
+  pub some : 0 < length entries
+
+pub record IsBranch (inside : Child → Entries) (Is : Child → Type 0) (children : Children) : Type 0 where
+  pub first : StartsEmpty children
+  pub sorted : Sorted children
+  pub short : ShortKeys children
+  pub divided : Divided inside children
+  pub each : Each Is children
+
+abbrev pub IsSound : File → ℕ → Node → Type 0
+IsSound _ zero (Leaf entries) = IsLeaf entries × (sum (entry_sizes entries) ≤ 4093)
+IsSound _ zero (Branch _) = ⊥
+IsSound _ (suc _) (Leaf _) = ⊥
+IsSound file (suc height) (Branch children) =
+    IsBranch (λ child. entries_of file height (node_of file child)) (λ child. IsSound file height (node_of file child))
+      (children_in children)
+    × (sum (child_sizes (children_in children)) ≤ 4093)
+
+-- These children of a branch have this height.
+abbrev pub AreKids : File → ℕ → Children → Type 0
+AreKids file height children =
+    IsBranch (λ child. entries_of file height (node_of file child)) (λ child. IsSound file height (node_of file child))
+      children
+
+-- Room for one more item than a page has.
+abbrev pub IsRoomy : List ℕ → Type 0
+IsRoomy sizes = sum sizes ≤ 4093 + 1540
+
+-- A node, and maybe one to its right whose keys start from the one given, that hold these entries together.
+abbrev pub Holds : File → ℕ → Entries → Node → Option (Key × Node) → Type 0
+Holds file height entries node None = IsSound file height node × (entries_of file height node ≡ entries)
+Holds file height entries node (Some more) =
+    IsSound file height node × IsSound file height more.1
+    × (entries_of file height node ++ entries_of file height more.1 ≡ entries)
+    × Before (entries_of file height node) more.0 × From more.0 (entries_of file height more.1)
+    × (length more.0 ≤ 512)
+
+-- What comes after a child that was split.
+abbrev pub extra : Option (Key × Node) → Children
+extra None = []
+extra (Some more) = [ (more.0, Loaded more.1) ]
+
+-- The child at this index has this node now, and maybe a new neighbour.
+abbrev pub fill : Children → ℕ → Key → Node → Option (Key × Node) → Children
+fill children at key node more =
+    take at children ++ (key, Loaded node) ∷ (extra more ++ drop (suc at) children)
+
+-- Putting this key made that many entries more.
+abbrev pub Counts : Bool → Key → Key → Entries → Type 0
+Counts is_new key value entries = length (put key value entries) ≡ length entries + cond is_new 1 0
+
+abbrev pub Fits : Key → Key → Type 0
+Fits key value = (length key ≤ 512) × (length value ≤ 1024)
+
+abbrev pub IsAt : Children → ℕ → Key × Child → Type 0
+IsAt children at child = get_elem? children at ≡ Some child
+
+-- The child at this index gave this node, and has something else in its place now.
+abbrev pub TakenAt : File → Children → ℕ → Node → Children → Type 0
+TakenAt file children at node left =
+    (child : Key × Child) × (get_elem? children at ≡ Some child) × (node ≡ node_of file child.1)
+    × (left ≡ set children at (child.0, Stored 0))
+
+-- An empty store has no root.
+abbrev pub IsRoot : File → ℕ → Option Child → Type 0
+IsRoot _ height None = height ≡ 0
+IsRoot file height (Some child) = IsSound file height (node_of file child)
+
+abbrev pub root_entries : File → ℕ → Option Child → Entries
+root_entries _ _ None = []
+root_entries file height (Some child) = inside file height child
+
+-- The root has the height that it had, or one more.
+abbrev pub IsNewRoot : File → ℕ → Entries → Child → Type 0
+IsNewRoot file height entries child =
+    (now : ℕ) × (height ≤ now) × (now ≤ height + 1) × IsSound file now (node_of file child)
+    × (inside file now child ≡ entries)
+
+abbrev pub loaded : Node → Child
+loaded node = Loaded node
+
+abbrev pub single : Key → Key → Child
+single key value = Loaded (Leaf [ (key, value) ])
+
+-- The children of a branch, after an entry was put under one of them. There may be one more.
+pub record Refilled (file : File) (height : ℕ) (key value : Key) (is_new : Bool) (old new : Children) : Type 0 where
+  pub sound : AreKids file height new
+  pub small : sum (child_sizes new) ≤ sum (child_sizes old) + 522
+  pub puts : gather (inside file height) new ≡ put key value (gather (inside file height) old)
+  pub counts : Counts is_new key value (gather (inside file height) old)

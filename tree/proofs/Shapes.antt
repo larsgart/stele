@@ -1,0 +1,55 @@
+-- What a sound node is, once it is known to be a leaf or a branch.
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.tree.types use
+    Branch, Leaf, nodes-Child as Child, nodes-Node as Node, nodes-Node-Branch-pair-list-back as copy,
+    nodes-Node-Branch-pair-list-view as children_in
+from Rattle.tree.specs.Pages use sum
+from Rattle.tree.specs.Tree use
+    AreKids, Children, Entries, File, IsBranch, IsLeaf, IsSound, child_sizes, entries_of, entry_sizes, gather, inside, node_of
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use append-nil, append_assoc, map
+from std.Path use ap, subst, sym, ◌∙◌
+
+ruleset default_tactic = (auto, append-nil, append_assoc)
+
+abbrev pub pred : ℕ → ℕ
+pred zero = 0
+pred (suc n) = n
+
+-- Rattle keeps a branch's children in a list of its own.
+abbrev pub make_branch : Children → Node
+make_branch children = Branch (copy children)
+
+pub in-copy : (children : Children) → children_in (copy children) ≡ children
+in-copy [] = refl
+in-copy (child ∷ rest) = ap (λ it. child ∷ it) (in-copy rest)
+
+pub leaf-sound :
+    (file : File) (height : ℕ) (node : Node) (entries : Entries) → node ≡ Leaf entries
+    → IsSound file height node
+    → (height ≡ 0) × IsLeaf entries × (sum (entry_sizes entries) ≤ 4093) × (entries_of file height node ≡ entries)
+leaf-sound file zero node entries is sound =
+    let known : IsSound file 0 (Leaf entries) = subst (IsSound file 0) is sound in
+    (refl, known.0, known.1, ap (entries_of file 0) is)
+leaf-sound file (suc height) node entries is sound = absurd (subst (IsSound file (suc height)) is sound)
+
+pub branch-sound :
+    (file : File) (height : ℕ) (node : Node) (children : Children) → node ≡ make_branch children
+    → IsSound file height node
+    → (height ≡ suc (pred height)) × AreKids file (pred height) children × (sum (child_sizes children) ≤ 4093)
+      × (entries_of file height node ≡ gather (inside file (pred height)) children)
+branch-sound file zero node children is sound = absurd (subst (IsSound file 0) is sound)
+branch-sound file (suc height) node children is sound =
+    let known : IsSound file (suc height) (make_branch children) = subst (IsSound file (suc height)) is sound in
+    let whole : AreKids file height (children_in (copy children)) × (sum (child_sizes (children_in (copy children))) ≤ 4093)
+      = known in
+    let same = in-copy children in
+    (refl, subst (AreKids file height) same whole.0, subst (λ it. sum (child_sizes it) ≤ 4093) same whole.1,
+      ap (entries_of file (suc height)) is ∙ ap (gather (inside file height)) same)

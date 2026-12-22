@@ -1,0 +1,216 @@
+-- In a sound branch, what lies left of the child that has a key is less than the key, and what lies right is greater.
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.tree.crate.proofs.Order use above-at, above-trans, either, less-irrefl, less-same, less-trans
+from Rattle.tree.specs.Map use Above, Key, Sorted, floor, less, lookup, put, remove
+from Rattle.tree.types use nodes-Child as Child
+from Rattle.tree.specs.Tree use
+    Before, BeforeNext, Children, Divided, Each, Entries, From, IsBranch, gather
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use append-nil, append_assoc, map
+from std.Path use ap, subst, sym, ◌∙◌
+
+ruleset default_tactic = (auto, append-nil, append_assoc)
+
+-- a < b and b ≤ c, and the other way round.
+pub less-upto : (a b c : Key) → less a b ≡ true → less c b ≡ false → less a c ≡ true
+less-upto a b c lt le = elim (either (less a c)) [
+  | inl is ↦ is
+  | inr ge ↦ elim (either (less c a)) [
+    | inl gt ↦ grind (less-trans c a b gt lt)
+    | inr same ↦ let is : a ≡ c = less-same a c ge same in grind
+  ]
+]
+
+pub upto-less : (a b c : Key) → less b a ≡ false → less b c ≡ true → less a c ≡ true
+upto-less a b c le lt = elim (either (less a b)) [
+  | inl is ↦ less-trans a b c is lt
+  | inr ge ↦ let is : a ≡ b = less-same a b ge le in grind
+]
+
+pub upto-trans : (a b c : Key) → less b a ≡ false → less c b ≡ false → less c a ≡ false
+upto-trans a b c p q = elim (either (less c a)) [
+  | inl lt ↦ grind (less-upto c a b lt p)
+  | inr is ↦ is
+]
+
+pub less-not : (a b : Key) → less a b ≡ true → less b a ≡ false
+less-not a b lt = elim (either (less b a)) [
+  | inl gt ↦ grind (less-trans a b a lt gt, less-irrefl a)
+  | inr is ↦ is
+]
+
+pub before-upto : (entries : Entries) (a b : Key) → Before entries a → less b a ≡ false → Before entries b
+before-upto [] _ _ _ _ = tt
+before-upto (entry ∷ rest) a b (lt, more) le = (less-upto entry.0 a b lt le, before-upto rest a b more le)
+
+pub before-append : (s t : Entries) (key : Key) → Before s key → Before t key → Before (s ++ t) key
+before-append [] _ _ _ q = q
+before-append (_ ∷ s) t key (lt, more) q = (lt, before-append s t key more q)
+
+pub from-upto : (entries : Entries) (a b : Key) → From b entries → less b a ≡ false → From a entries
+from-upto [] _ _ _ _ = tt
+from-upto (entry ∷ rest) a b (le, more) p = (upto-trans a b entry.0 p le, from-upto rest a b more p)
+
+pub from-append : (s t : Entries) (key : Key) → From key s → From key t → From key (s ++ t)
+from-append [] _ _ _ q = q
+from-append (_ ∷ s) t key (le, more) q = (le, from-append s t key more q)
+
+pub from-above : (entries : Entries) (key low : Key) → less key low ≡ true → From low entries → Above key entries
+from-above [] _ _ _ _ = tt
+from-above (entry ∷ rest) key low lt (le, more) = (less-upto key low entry.0 lt le, from-above rest key low lt more)
+
+pub above-append : (s t : Entries) (key : Key) → Above key s → Above key t → Above key (s ++ t)
+above-append [] _ _ _ q = q
+above-append (_ ∷ s) t key (lt, more) q = (lt, above-append s t key more q)
+
+pub gather-append :
+    (inside : Child → Entries) (s t : Children) → gather inside (s ++ t) ≡ gather inside s ++ gather inside t
+gather-append _ [] _ = refl
+gather-append inside (child ∷ s) t =
+    ap (λ it. inside child.1 ++ it) (gather-append inside s t)
+    ∙ sym (append_assoc (inside child.1) (gather inside s) (gather inside t))
+
+-- No later child has a lower key.
+pub first-upto :
+    (first : Key × Child) (rest : Children) (at : ℕ) {child : Key × Child} → Sorted (first ∷ rest)
+    → get_elem? (first ∷ rest) at ≡ Some child → less child.0 first.0 ≡ false
+first-upto first _ zero {child} _ is = let same : first ≡ child = grind in grind (less-irrefl first.0)
+first-upto first rest (suc at) {child} (above, _) is =
+    let there : get_elem? rest at ≡ Some child = grind in
+    less-not first.0 child.0 (above-at first.0 rest at above there)
+
+pub left-before :
+    (inside : Child → Entries) (children : Children) (at : ℕ) {child : Key × Child} → Sorted children
+    → Divided inside children → get_elem? children at ≡ Some child
+    → Before (gather inside (take at children)) child.0
+left-before _ [] _ _ _ is = grind
+left-before _ (_ ∷ _) zero _ _ _ = tt
+left-before inside (first ∷ []) (suc at) _ _ is = grind
+left-before inside (first ∷ next ∷ rest) (suc at) {child} (_, sorted) (_, before, divided) is =
+    let there : get_elem? (next ∷ rest) at ≡ Some child = grind in
+    before-append (inside first.1) (gather inside (take at (next ∷ rest))) child.0
+      (before-upto (inside first.1) next.0 child.0 before (first-upto next rest at sorted there))
+      (left-before inside (next ∷ rest) at sorted divided there)
+
+pub right-above :
+    (inside : Child → Entries) (children : Children) (key : Key) → Above key children → Divided inside children
+    → Above key (gather inside children)
+right-above _ [] _ _ _ = tt
+right-above inside (child ∷ rest) key (lt, above) (from, _, divided) =
+    above-append (inside child.1) (gather inside rest) key (from-above (inside child.1) key child.0 lt from)
+      (right-above inside rest key above divided)
+
+floor-zero :
+    {V : Type 0} (children : List (Key × V)) (key : Key) → Sorted children → 0 ≡ floor key children
+    → Above key children
+floor-zero [] _ _ _ = tt
+floor-zero (first ∷ rest) key (above, _) is = elim (either (less key first.0)) [
+  | inl lt ↦ (lt, above-trans key first.0 rest lt above)
+  | inr ge ↦ grind
+]
+
+pub floor-at :
+    {V : Type 0} (children : List (Key × V)) (at : ℕ) (key : Key) {child : Key × V} → Sorted children
+    → get_elem? children at ≡ Some child → suc at ≡ floor key children
+    → (less key child.0 ≡ false) × Above key (drop (suc at) children)
+floor-at [] _ _ _ is _ = grind
+floor-at (first ∷ rest) zero key {child} (_, sorted) is floors = elim (either (less key first.0)) [
+  | inl lt ↦ grind
+  | inr ge ↦
+    let none : 0 ≡ floor key rest = grind in
+    let same : first ≡ child = grind in
+    (subst (λ it. less key it.0 ≡ false) same ge, floor-zero rest key sorted none)
+]
+floor-at (first ∷ rest) (suc at) key {child} (_, sorted) is floors = elim (either (less key first.0)) [
+  | inl lt ↦ grind
+  | inr ge ↦
+    let more : suc at ≡ floor key rest = grind in
+    let there : get_elem? rest at ≡ Some child = grind in
+    floor-at rest at key sorted there more
+]
+
+pub divided-drop :
+    (inside : Child → Entries) (children : Children) (n : ℕ) → Divided inside children
+    → Divided inside (drop n children)
+divided-drop inside [] n _ =
+    let is : drop n [] ≡ [] = grind in subst (λ it. Divided inside it) (sym is) tt
+divided-drop _ (_ ∷ _) zero divided = divided
+divided-drop inside (_ ∷ rest) (suc n) (_, _, divided) = divided-drop inside rest n divided
+
+-- A map that is cut around a key.
+pub lookup-around :
+    (s entries t : Entries) (key : Key) → Before s key → Above key t
+    → lookup key (s ++ (entries ++ t)) ≡ lookup key entries
+lookup-around [] [] [] _ _ _ = refl
+lookup-around [] [] (_ ∷ _) key _ (lt, _) = grind (less-not key _ lt)
+lookup-around [] (entry ∷ rest) t key before above = grind (lookup-around [] rest t key before above)
+lookup-around (_ ∷ s) entries t key (lt, before) above = grind (lookup-around s entries t key before above)
+
+pub put-around :
+    (s entries t : Entries) (key value : Key) → Before s key → Above key t
+    → put key value (s ++ (entries ++ t)) ≡ s ++ (put key value entries ++ t)
+put-around [] [] [] _ _ _ _ = refl
+put-around [] [] (_ ∷ _) key _ _ (lt, _) = grind (less-not key _ lt)
+put-around [] (entry ∷ rest) t key value before above = grind (put-around [] rest t key value before above)
+put-around (_ ∷ s) entries t key value (lt, before) above = grind (put-around s entries t key value before above)
+
+pub remove-around :
+    (s entries t : Entries) (key : Key) → Before s key → Above key t
+    → remove key (s ++ (entries ++ t)) ≡ s ++ (remove key entries ++ t)
+remove-around [] [] [] _ _ _ = refl
+remove-around [] [] (_ ∷ _) key _ (lt, _) = grind (less-not key _ lt)
+remove-around [] (entry ∷ rest) t key before above = grind (remove-around [] rest t key before above)
+remove-around (_ ∷ s) entries t key (lt, before) above = grind (remove-around s entries t key before above)
+
+pub gather-at :
+    (inside : Child → Entries) (children : Children) (at : ℕ) {child : Key × Child}
+    → get_elem? children at ≡ Some child
+    → gather inside children
+      ≡ gather inside (take at children) ++ (inside child.1 ++ gather inside (drop (suc at) children))
+gather-at _ [] _ is = grind
+gather-at inside (first ∷ rest) zero {child} is =
+    let same : first ≡ child = grind in ap (λ it. inside it.1 ++ gather inside rest) same
+gather-at inside (first ∷ rest) (suc at) {child} is =
+    let there : get_elem? rest at ≡ Some child = grind in
+    ap (λ it. inside first.1 ++ it) (gather-at inside rest at there)
+    ∙ sym (append_assoc (inside first.1) (gather inside (take at rest))
+        (inside child.1 ++ gather inside (drop (suc at) rest)))
+
+-- The child that a key is routed to, and that the key lies between its neighbours.
+pub routed :
+    (inside : Child → Entries) (Is : Child → Type 0) (children : Children) (at : ℕ) (key : Key) {child : Key × Child}
+    → IsBranch inside Is children → get_elem? children at ≡ Some child → suc at ≡ floor key children
+    → (less key child.0 ≡ false) × Before (gather inside (take at children)) key
+      × Above key (gather inside (drop (suc at) children))
+routed inside Is children at key {child} branch is floors =
+    let (le, above) = floor-at children at key branch.sorted is floors in
+    (le, before-upto (gather inside (take at children)) child.0 key
+        (left-before inside children at branch.sorted branch.divided is) le,
+      right-above inside (drop (suc at) children) key above
+        (divided-drop inside children (suc at) branch.divided))
+
+pub each-at :
+    (Is : Child → Type 0) (children : Children) (at : ℕ) {child : Key × Child} → Each Is children
+    → get_elem? children at ≡ Some child → Is child.1
+each-at _ [] _ _ is = grind
+each-at Is (first ∷ _) zero {child} (it, _) is = 
+    let same : first ≡ child = grind in subst (λ (it : Key × Child). Is it.1) same it
+each-at Is (_ ∷ rest) (suc at) {child} (_, more) is =
+    let there : get_elem? rest at ≡ Some child = grind in each-at Is rest at more there
+
+pub routed-lookup :
+    (inside : Child → Entries) (Is : Child → Type 0) (children : Children) (at : ℕ) (key : Key) {child : Key × Child}
+    → IsBranch inside Is children → get_elem? children at ≡ Some child → suc at ≡ floor key children
+    → lookup key (gather inside children) ≡ lookup key (inside child.1)
+routed-lookup inside Is children at key {child} branch is floors =
+    let (_, before, above) = routed inside Is children at key branch is floors in
+    ap (lookup key) (gather-at inside children at is)
+    ∙ lookup-around (gather inside (take at children)) (inside child.1) (gather inside (drop (suc at) children)) key
+        before above

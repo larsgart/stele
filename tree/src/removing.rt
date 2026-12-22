@@ -1,0 +1,133 @@
+//! Removing an entry. A node that has little left joins a neighbour.
+
+use crate::nodes::{Child, Node, Pages, loaded, take_at, take_child};
+use crate::{PAGE, remove, route};
+
+/// Returns the new root, and whether the key was there.
+pub fn remove_root<P: Pages>(
+    root: Option<Child>,
+    key: &[u8],
+    pages: &mut P,
+) -> Result<(Option<Child>, bool), P::Error> {
+    let Some(child) = root else {
+        return Ok((None, false));
+    };
+    let node = take_child(child, pages)?;
+    let (left, was_there) = remove_under(node, key, pages)?;
+    match left {
+        None => Ok((None, was_there)),
+        Some(node) => Ok((Some(shorten(node)), was_there)),
+    }
+}
+
+/// Returns the node, unless it is empty now, and whether the key was there.
+fn remove_under<P: Pages>(node: Node, key: &[u8], pages: &mut P) -> Result<(Option<Node>, bool), P::Error> {
+    match node {
+        Node::Leaf(mut entries) => {
+            let was_there = remove(&mut entries, key);
+            if entries.is_empty() { Ok((None, was_there)) } else { Ok((Some(Node::Leaf(entries)), was_there)) }
+        }
+        Node::Branch(mut children) => {
+            let at = route(&children, key);
+            let child = take_at(&mut children, at, pages)?;
+            let (left, was_there) = remove_under(child, key, pages)?;
+            match left {
+                Some(child) => {
+                    let is_small = size(&child) <= PAGE / 4;
+                    children[at].1 = loaded(child);
+                    if is_small && !join(&mut children, at, pages)? && at > 0 {
+                        join(&mut children, at - 1, pages)?;
+                    }
+                }
+                None => {
+                    children.remove(at);
+                    if children.is_empty() {
+                        return Ok((None, was_there));
+                    }
+                    children[0].0 = Vec::new();
+                }
+            }
+            Ok((Some(Node::Branch(children)), was_there))
+        }
+    }
+}
+
+/// Joins a child with the next one if they fit in a page. Returns whether they did.
+fn join<P: Pages>(children: &mut Vec<(Vec<u8>, Child)>, at: usize, pages: &mut P) -> Result<bool, P::Error> {
+    if at + 1 >= children.len() {
+        return Ok(false);
+    }
+    // A branch's first key comes back when it joins, so this leaves room for that.
+    if size_of(&children[at].1, pages)? + size_of(&children[at + 1].1, pages)? > PAGE - 522 {
+        return Ok(false);
+    }
+    let (first, right) = children.remove(at + 1);
+    let right = take_child(right, pages)?;
+    let left = take_at(children, at, pages)?;
+    children[at].1 = loaded(merge(left, first, right));
+    Ok(true)
+}
+
+fn size_of<P: Pages>(child: &Child, pages: &mut P) -> Result<usize, P::Error> {
+    match child {
+        Child::Stored(page) => {
+            let node = pages.load(*page)?;
+            Ok(size(&node))
+        }
+        Child::Loaded(node) => Ok(size(node)),
+    }
+}
+
+/// The two are as deep as each other, and the right one's keys start from `first`.
+fn merge(left: Node, first: Vec<u8>, right: Node) -> Node {
+    match (left, right) {
+        (Node::Leaf(mut entries), Node::Leaf(mut more)) => {
+            entries.append(&mut more);
+            Node::Leaf(entries)
+        }
+        (Node::Branch(mut children), Node::Branch(mut more)) => {
+            more[0].0 = first;
+            children.append(&mut more);
+            Node::Branch(children)
+        }
+        _ => panic!("two siblings differ in depth"),
+    }
+}
+
+/// A root with one child gives way to it.
+fn shorten(node: Node) -> Child {
+    let mut root = loaded(node);
+    loop {
+        let only = match root {
+            Child::Loaded(node) => match *node {
+                Node::Branch(mut children) => {
+                    if children.len() != 1 {
+                        return loaded(Node::Branch(children));
+                    }
+                    children.remove(0).1
+                }
+                leaf => return loaded(leaf),
+            },
+            stored => return stored,
+        };
+        root = only;
+    }
+}
+
+/// The bytes that a node takes in its page.
+pub fn size(node: &Node) -> usize {
+    let mut size = 3;
+    match node {
+        Node::Leaf(entries) => {
+            for entry in entries {
+                size += 4 + entry.0.len() + entry.1.len();
+            }
+        }
+        Node::Branch(children) => {
+            for child in children {
+                size += 10 + child.0.len();
+            }
+        }
+    }
+    size
+}

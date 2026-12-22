@@ -1,0 +1,255 @@
+-- Cutting nodes in two, and putting other children in a child's place.
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.tree.crate.proofs.Around use
+    above-append, before-append, before-upto, first-upto, from-append, from-upto, gather-append, gather-at,
+    left-before, less-not, less-upto, upto-less, upto-trans
+from Rattle.tree.crate.proofs.Order use above-at, above-trans, either, less-irrefl, less-same, less-trans
+from Rattle.tree.crate.proofs.Sums use sum-parts
+from Rattle.tree.types use nodes-Child as Child
+from Rattle.tree.specs.Map use Above, Key, Sorted, StartsEmpty, floor, less, put
+from Rattle.tree.specs.Pages use AllSmall, sum
+from Rattle.tree.specs.Tree use
+    Before, BeforeNext, Children, Divided, Each, Entries, From, IsBranch, IsLeaf, Short, ShortKeys, child_sizes,
+    entry_sizes, gather
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use append-nil, append_assoc, map
+from std.Path use ap, subst, sym, ◌∙◌
+
+ruleset default_tactic = (auto, append-nil, append_assoc)
+
+-- ---- Sizes
+
+pub sum-append : (s t : List ℕ) → sum (s ++ t) ≡ sum s + sum t
+sum-append [] t = grind
+sum-append (_ ∷ s) t = grind (sum-append s t)
+
+pub entry-sizes-take : (n : ℕ) (entries : Entries) → entry_sizes (take n entries) ≡ take n (entry_sizes entries)
+entry-sizes-take n [] = grind
+entry-sizes-take zero (_ ∷ _) = grind
+entry-sizes-take (suc n) (_ ∷ rest) = grind (entry-sizes-take n rest)
+
+pub entry-sizes-drop : (n : ℕ) (entries : Entries) → entry_sizes (drop n entries) ≡ drop n (entry_sizes entries)
+entry-sizes-drop n [] = grind
+entry-sizes-drop zero (_ ∷ _) = grind
+entry-sizes-drop (suc n) (_ ∷ rest) = grind (entry-sizes-drop n rest)
+
+pub entry-sizes-length : (entries : Entries) → length (entry_sizes entries) ≡ length entries
+entry-sizes-length [] = refl
+entry-sizes-length (_ ∷ rest) = grind (entry-sizes-length rest)
+
+pub entry-sizes-small : (entries : Entries) → Short entries → AllSmall (entry_sizes entries)
+entry-sizes-small [] _ = tt
+entry-sizes-small (entry ∷ rest) (key, value, more) = (omega, entry-sizes-small rest more)
+
+pub child-sizes-append : (s t : Children) → child_sizes (s ++ t) ≡ child_sizes s ++ child_sizes t
+child-sizes-append [] _ = refl
+child-sizes-append (_ ∷ s) t = grind (child-sizes-append s t)
+
+pub child-sizes-take : (n : ℕ) (children : Children) → child_sizes (take n children) ≡ take n (child_sizes children)
+child-sizes-take n [] = grind
+child-sizes-take zero (_ ∷ _) = grind
+child-sizes-take (suc n) (_ ∷ rest) = grind (child-sizes-take n rest)
+
+pub child-sizes-drop : (n : ℕ) (children : Children) → child_sizes (drop n children) ≡ drop n (child_sizes children)
+child-sizes-drop n [] = grind
+child-sizes-drop zero (_ ∷ _) = grind
+child-sizes-drop (suc n) (_ ∷ rest) = grind (child-sizes-drop n rest)
+
+pub child-sizes-length : (children : Children) → length (child_sizes children) ≡ length children
+child-sizes-length [] = refl
+child-sizes-length (_ ∷ rest) = grind (child-sizes-length rest)
+
+pub child-sizes-small : (children : Children) → ShortKeys children → AllSmall (child_sizes children)
+child-sizes-small [] _ = tt
+child-sizes-small (child ∷ rest) (key, more) = (omega, child-sizes-small rest more)
+
+pub put-size :
+    (key value : Key) (entries : Entries)
+    → sum (entry_sizes (put key value entries)) ≤ sum (entry_sizes entries) + (4 + length key + length value)
+put-size key value [] = grind
+put-size key value (entry ∷ rest) = elim (either (less entry.0 key)) [
+  | inl is ↦ grind (put-size key value rest)
+  | inr is ↦ elim (either (less key entry.0)) [
+    | inl lt ↦ grind
+    | inr ge ↦ let same : entry.0 ≡ key = less-same entry.0 key is ge in grind
+  ]
+]
+
+pub put-short :
+    (key value : Key) (entries : Entries) → length key ≤ 512 → length value ≤ 1024 → Short entries
+    → Short (put key value entries)
+put-short _ _ [] k v _ = (k, v, tt)
+put-short key value (entry ∷ rest) k v (a, b, more) = elim (either (less entry.0 key)) [
+  | inl is ↦ let rec = put-short key value rest k v more in grind
+  | inr is ↦ elim (either (less key entry.0)) [ inl lt ↦ grind | inr ge ↦ grind ]
+]
+
+pub put-some : (key value : Key) (entries : Entries) → 0 < length (put key value entries)
+put-some _ _ [] = grind
+put-some key value (entry ∷ rest) = elim (either (less entry.0 key)) [
+  | inl is ↦ grind
+  | inr is ↦ elim (either (less key entry.0)) [ inl lt ↦ grind | inr ge ↦ grind ]
+]
+
+-- ---- Cutting
+
+above-take : {V : Type 0} (key : Key) (n : ℕ) (list : List (Key × V)) → Above key list → Above key (take n list)
+above-take key n [] _ = let is : take n [] ≡ [] = grind in subst (Above key) (sym is) tt
+above-take _ zero (_ ∷ _) _ = tt
+above-take key (suc n) (_ ∷ rest) (lt, more) = (lt, above-take key n rest more)
+
+pub sorted-take : {V : Type 0} (n : ℕ) (list : List (Key × V)) → Sorted list → Sorted (take n list)
+sorted-take n [] _ = let is : take n [] ≡ [] = grind in subst Sorted (sym is) tt
+sorted-take zero (_ ∷ _) _ = tt
+sorted-take (suc n) (first ∷ rest) (above, sorted) = (above-take first.0 n rest above, sorted-take n rest sorted)
+
+pub sorted-drop : {V : Type 0} (n : ℕ) (list : List (Key × V)) → Sorted list → Sorted (drop n list)
+sorted-drop n [] _ = let is : drop n [] ≡ [] = grind in subst Sorted (sym is) tt
+sorted-drop zero (_ ∷ _) sorted = sorted
+sorted-drop (suc n) (_ ∷ rest) (_, sorted) = sorted-drop n rest sorted
+
+pub short-take : (n : ℕ) (entries : Entries) → Short entries → Short (take n entries)
+short-take n [] _ = let is : take n [] ≡ [] = grind in subst Short (sym is) tt
+short-take zero (_ ∷ _) _ = tt
+short-take (suc n) (_ ∷ rest) (k, v, more) = (k, v, short-take n rest more)
+
+pub short-drop : (n : ℕ) (entries : Entries) → Short entries → Short (drop n entries)
+short-drop n [] _ = let is : drop n [] ≡ [] = grind in subst Short (sym is) tt
+short-drop zero (_ ∷ _) short = short
+short-drop (suc n) (_ ∷ rest) (_, _, more) = short-drop n rest more
+
+pub short-at :
+    (n : ℕ) (entries : Entries) {entry : Key × Key} → Short entries → get_elem? entries n ≡ Some entry
+    → length entry.0 ≤ 512
+short-at _ [] _ is = grind
+short-at zero (_ ∷ _) (k, _, _) is = grind
+short-at (suc n) (_ ∷ rest) {entry} (_, _, more) is =
+    let there : get_elem? rest n ≡ Some entry = grind in short-at n rest more there
+
+above-before :
+    (first : Key × Key) (key : Key) (entries : Entries) → less first.0 key ≡ true → Before entries key
+    → Before (first ∷ entries) key
+above-before _ _ _ lt before = (lt, before)
+
+pub cut-before :
+    (n : ℕ) (entries : Entries) {entry : Key × Key} → Sorted entries → get_elem? entries n ≡ Some entry
+    → Before (take n entries) entry.0
+cut-before n [] _ is = grind
+cut-before zero (_ ∷ _) _ _ = tt
+cut-before (suc n) (first ∷ rest) {entry} (above, sorted) is =
+    let there : get_elem? rest n ≡ Some entry = grind in
+    (above-at first.0 rest n above there, cut-before n rest sorted there)
+
+from-of-above : (key : Key) (entries : Entries) → Above key entries → From key entries
+from-of-above _ [] _ = tt
+from-of-above key (entry ∷ rest) (lt, more) = (less-not key entry.0 lt, from-of-above key rest more)
+
+pub cut-from :
+    (n : ℕ) (entries : Entries) {entry : Key × Key} → Sorted entries → get_elem? entries n ≡ Some entry
+    → From entry.0 (drop n entries)
+cut-from n [] _ is = grind
+cut-from zero (first ∷ rest) {entry} (above, _) is =
+    let same : first ≡ entry = grind in
+    subst (λ (it : Key × Key). From it.0 (first ∷ rest)) same (less-irrefl first.0, from-of-above first.0 rest above)
+cut-from (suc n) (_ ∷ rest) {entry} (_, sorted) is =
+    let there : get_elem? rest n ≡ Some entry = grind in cut-from n rest sorted there
+
+-- ---- Children in a row. That is a branch, but for its first key.
+
+abbrev pub Linked : (Child → Entries) → (Child → Type 0) → Children → Type 0
+Linked inside Is children = Sorted children × ShortKeys children × Divided inside children × Each Is children
+
+pub linked : (inside : Child → Entries) (Is : Child → Type 0) (children : Children)
+    → IsBranch inside Is children → Linked inside Is children
+linked _ _ _ branch = (branch.sorted, branch.short, branch.divided, branch.each)
+
+pub linked-tail :
+    (inside : Child → Entries) (Is : Child → Type 0) (first : Key × Child) (rest : Children)
+    → Linked inside Is (first ∷ rest) → Linked inside Is rest
+linked-tail _ _ _ _ ((_, sorted), (_, short), (_, _, divided), (_, each)) = (sorted, short, divided, each)
+
+pub linked-drop :
+    (inside : Child → Entries) (Is : Child → Type 0) (n : ℕ) (children : Children)
+    → Linked inside Is children → Linked inside Is (drop n children)
+linked-drop inside Is n [] it = let is : drop n [] ≡ [] = grind in subst (Linked inside Is) (sym is) it
+linked-drop _ _ zero (_ ∷ _) it = it
+linked-drop inside Is (suc n) (first ∷ rest) it = linked-drop inside Is n rest (linked-tail inside Is first rest it)
+
+pub linked-take :
+    (inside : Child → Entries) (Is : Child → Type 0) (n : ℕ) (children : Children)
+    → Linked inside Is children → Linked inside Is (take n children)
+linked-take inside Is n [] it = let is : take n [] ≡ [] = grind in subst (Linked inside Is) (sym is) it
+linked-take _ _ zero (_ ∷ _) _ = (tt, tt, tt, tt)
+linked-take inside Is (suc n) (first ∷ rest) ((above, sorted), (key, short), (from, before, divided), (is, each)) =
+    let (sorted', short', divided', each') = linked-take inside Is n rest (sorted, short, divided, each) in
+    ((above-take first.0 n rest above, sorted'), (key, short'), (from, next n rest before, divided'), (is, each'))
+  where
+    next : (n : ℕ) (rest : Children) → BeforeNext (inside first.1) rest → BeforeNext (inside first.1) (take n rest)
+    next n [] _ = let is : take n [] ≡ [] = grind in subst (BeforeNext (inside first.1)) (sym is) tt
+    next zero (_ ∷ _) _ = tt
+    next (suc _) (_ ∷ _) before = before
+
+-- What stood before a child can stand before another row, if that starts no lower.
+pub linked-prefix :
+    (inside : Child → Entries) (Is : Child → Type 0) (s : Children) (old : Key × Child) (rest : Children)
+    (new : Key × Child) (more : Children)
+    → Linked inside Is (s ++ old ∷ rest) → Linked inside Is (new ∷ more) → less new.0 old.0 ≡ false
+    → Linked inside Is (s ++ new ∷ more)
+linked-prefix _ _ [] _ _ _ _ _ row _ = row
+linked-prefix inside Is (first ∷ s) old rest new more ((above, sorted), (key, short), (from, before, divided), (is, each)) row le =
+    let (sorted', short', divided', each') =
+      linked-prefix inside Is s old rest new more (sorted, short, divided, each) row le in
+    ((raise s above, sorted'), (key, short'), (from, next s before, divided'), (is, each'))
+  where
+    raise : (s : Children) → Above first.0 (s ++ old ∷ rest) → Above first.0 (s ++ new ∷ more)
+    raise [] (lt, _) =
+        let lt' : less first.0 new.0 ≡ true = less-upto first.0 old.0 new.0 lt le in
+        (lt', above-trans first.0 new.0 more lt' row.0.0)
+    raise (_ ∷ s) (lt, above) = (lt, raise s above)
+    next : (s : Children) → BeforeNext (inside first.1) (s ++ old ∷ rest) → BeforeNext (inside first.1) (s ++ new ∷ more)
+    next [] before = before-upto (inside first.1) old.0 new.0 before le
+    next (_ ∷ _) before = before
+
+-- All of this lies below a key.
+abbrev pub Under : (Child → Entries) → Key → Children → Type 0
+Under _ _ [] = ⊤
+Under inside key (child ∷ rest) = (less child.0 key ≡ true) × Before (inside child.1) key × Under inside key rest
+
+pub linked-append :
+    (inside : Child → Entries) (Is : Child → Type 0) (s : Children) (next : Key × Child) (t : Children)
+    → Linked inside Is s → Linked inside Is (next ∷ t) → Under inside next.0 s → Linked inside Is (s ++ next ∷ t)
+linked-append _ _ [] _ _ _ row _ = row
+linked-append inside Is (first ∷ s) next t ((above, sorted), (key, short), (from, before, divided), (is, each)) row (lt, below, under) =
+    let (sorted', short', divided', each') =
+      linked-append inside Is s next t (sorted, short, divided, each) row under in
+    ((rise s above, sorted'), (key, short'), (from, onto s before, divided'), (is, each'))
+  where
+    rise : (s : Children) → Above first.0 s → Above first.0 (s ++ next ∷ t)
+    rise [] _ = (lt, above-trans first.0 next.0 t lt row.0.0)
+    rise (_ ∷ s) (lt, above) = (lt, rise s above)
+    onto : (s : Children) → BeforeNext (inside first.1) s → BeforeNext (inside first.1) (s ++ next ∷ t)
+    onto [] _ = below
+    onto (_ ∷ _) before = before
+
+pub gather-from :
+    (inside : Child → Entries) (key : Key) (children : Children) → Divided inside children
+    → From key (gather inside children) ⊎ (0 < length children)
+gather-from _ _ [] _ = inl tt
+gather-from _ _ (_ ∷ _) _ = inr (grind)
+
+-- A row's entries start no lower than its first key.
+pub row-from :
+    (inside : Child → Entries) (first : Key × Child) (rest : Children) (low : Key) → Sorted (first ∷ rest)
+    → Divided inside (first ∷ rest) → less first.0 low ≡ false → From low (gather inside (first ∷ rest))
+row-from inside first [] low _ (from, _, _) le =
+    from-append (inside first.1) [] low (from-upto (inside first.1) low first.0 from le) tt
+row-from inside first (next ∷ rest) low ((lt, _), sorted) (from, _, divided) le =
+    from-append (inside first.1) (gather inside (next ∷ rest)) low (from-upto (inside first.1) low first.0 from le)
+      (row-from inside next rest low sorted divided (upto-trans low first.0 next.0 le (less-not first.0 next.0 lt)))
