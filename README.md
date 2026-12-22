@@ -30,3 +30,7 @@ Rattle is pinned at `3237c1496bb7566637d2bacf51c67d8c984d4e56`, a research previ
 - **Assumed:** a synced write stays, one place never tears within itself, and a write damages no other place.
 - **Not done:** the Rattle program, and the proof that its system calls are this protocol. Until then this is a theorem
   about a design, not about software.
+
+## License
+
+Copyright 2026 Lars Gartenberg. Under the [Apache License 2.0](LICENSE).
