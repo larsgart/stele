@@ -1,11 +1,18 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Rattle.engine.crate.given use lay_out-given, lay_out_all-given, lay_out_under-given
+from Rattle.engine.crate.given use open-impl-Store-D-open-given, open-find_free-given, open-walk-given, open-walk_all-given,
+    open-unmarked-given,
+    lay_out-given, lay_out_all-given, lay_out_under-given,
+    store-impl-Store-D-get-given, store-impl-Store-D-delete-given, store-impl-Store-D-commit-given,
+    store-lay_out_root-given, store-impl-Store-D-put-given, store-impl-Store-D-scan-given
+from Rattle.engine.specs.Bytes use file_of
 from Rattle.engine.crate.proofs.Heights use pred
+from Rattle.engine.crate.proofs.Opening use Looked
 from Rattle.engine.specs.Place use AllPlaced
-from Rattle.tree.specs.Tree use Children
-from RattleGenerated.Prelude use ◌++◌, ◌≡◌
+from Rattle.engine.specs.Stores use is_node, marked, past, root_of
+from Rattle.tree.specs.Tree use Children, count, total, uses
+from RattleGenerated.Prelude use drop, length, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
 
 abbrev pub lay_out {𝓁} : (ghosts : _) → lay_out-given {𝓁} ghosts
 lay_out ghosts = record { lay_out_under-node-ghosts = λ _. record { file = ghosts.file; height = ghosts.height } }
@@ -22,4 +29,59 @@ lay_out_all ghosts = record {
   loop-key = λ now.
     (done : Children) × (now.args.children ≡ done ++ now.key-iterator)
     × AllPlaced ghosts.file ghosts.height done now.new now.args.placer.old now.placer.old;
+}
+
+abbrev pub store-impl-Store-D-get {𝓁} : (generics : _) → (ghosts : _) → store-impl-Store-D-get-given {𝓁} generics ghosts
+store-impl-Store-D-get _ ghosts = record { get-ghosts = record { height = ghosts.world.height } }
+
+abbrev pub store-impl-Store-D-scan {𝓁} : (generics : _) → (ghosts : _) → store-impl-Store-D-scan-given {𝓁} generics ghosts
+store-impl-Store-D-scan _ ghosts = record {
+  scan-ghosts = λ _. record { file = file_of ghosts.world.bytes; height = ghosts.world.height };
+}
+
+abbrev pub store-impl-Store-D-put {𝓁} : (generics : _) → (ghosts : _) → store-impl-Store-D-put-given {𝓁} generics ghosts
+store-impl-Store-D-put _ ghosts = record {
+  put_root-ghosts = record { file = file_of ghosts.world.bytes; height = ghosts.world.height };
+}
+
+abbrev pub store-impl-Store-D-delete {𝓁} : (generics : _) → (ghosts : _) → store-impl-Store-D-delete-given {𝓁} generics ghosts
+store-impl-Store-D-delete _ ghosts = record {
+  get-ghosts = record { world = ghosts.world };
+  remove_root-ghosts = record { file = file_of ghosts.world.bytes; height = ghosts.world.height };
+}
+
+abbrev pub store-lay_out_root {𝓁} : (ghosts : _) → store-lay_out_root-given {𝓁} ghosts
+store-lay_out_root ghosts = record { lay_out-ghosts = λ _. record { file = ghosts.file; height = ghosts.height } }
+
+abbrev pub store-impl-Store-D-commit {𝓁} : (generics : _) → (ghosts : _) → store-impl-Store-D-commit-given {𝓁} generics ghosts
+store-impl-Store-D-commit _ ghosts = record {
+  lay_out_root-page-ghosts = record { file = file_of ghosts.world.bytes; height = ghosts.world.height };
+  commit-ghosts = record { before = ghosts.world.bytes };
+}
+
+abbrev pub open-impl-Store-D-open {𝓁} : (generics : _) → (ghosts : _) → open-impl-Store-D-open-given {𝓁} generics ghosts
+open-impl-Store-D-open _ ghosts = record {
+  find_free-free-ghosts = record { file = file_of ghosts.bytes; height = ghosts.is.has.height };
+}
+
+abbrev pub open-find_free {𝓁} : (generics : _) → (ghosts : _) → open-find_free-given {𝓁} generics ghosts
+open-find_free _ ghosts = record { walk-ghosts = record { file = ghosts.file; height = ghosts.height } }
+
+abbrev pub open-walk {𝓁} : (generics : _) → (ghosts : _) → open-walk-given {𝓁} generics ghosts
+open-walk _ ghosts = record { walk_all-ghosts = λ _. record { file = ghosts.file; height = pred ghosts.height } }
+
+abbrev pub open-walk_all {𝓁} : (generics : _) → (ghosts : _) → open-walk_all-given {𝓁, _} generics ghosts
+open-walk_all _ ghosts = record {
+  walk-ghosts = λ _. record { file = ghosts.file; height = ghosts.height };
+  loop-at = λ now.
+    (length now.used.old ≡ length now.args.used.old)
+    × ((p : ℕ)
+      → marked now.used.old p + total (λ child. uses ghosts.file ghosts.height child p) (drop now.at now.children.now)
+        ≡ marked now.args.used.old p + total (λ child. uses ghosts.file ghosts.height child p) now.children.now);
+}
+
+abbrev pub open-unmarked {𝓁} : open-unmarked-given {𝓁, _}
+open-unmarked = record {
+  loop-page = λ now.
+    Looked now.used.now now.free now.page × ((length now.used.now ≤ 3) ⊎ (3 ≤ now.page));
 }

@@ -1,0 +1,288 @@
+-- Opening a file: what its description says, and which pages the tree uses.
+
+from Rattle.codec.specs.Lemmas use there-and-back
+from Rattle.commit.specs.Disk use Bytes, Disk, put, read
+from Rattle.commit.specs.Layout use IsSettled, flag, spare
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_at
+from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
+from Rattle.engine.crate.proofs.Heights use pred
+from Rattle.engine.crate.proofs.Placing use count-append
+from Rattle.engine.specs.Bytes use file_of, inside-put, outside-put, read-put, read-same
+from Rattle.engine.specs.Place use avail
+from Rattle.engine.specs.Stores use Describes, HasTree, IsOpen, Stores, described, is_node, magic, mark, marked, past, root_of
+from Rattle.engine.types use Placer, Tree
+from Rattle.tree.specs.Map use Key
+from Rattle.tree.specs.Tree use
+    Children, Each, Entries, File, IsSound, count, hit, node_of, root_uses, total, under, uses
+from Rattle.tree.types use
+    Branch, Leaf, Loaded, Stored, nodes-Child as Child, nodes-Node as Node, nodes-Node-Branch-pair-list-back as copy,
+    nodes-Node-Branch-pair-list-view as children_in
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set, take-append-drop, length-append,
+    take-set_of_le, drop-set_of_lt
+from std.List use append-nil, append_assoc, map
+from std.Path use ap, subst, sym, ◌∙◌
+
+ruleset default_tactic = (auto, append-nil, append_assoc)
+
+-- ---- The description
+
+abbrev pub field : ℕ → List ℕ → ℕ
+field at page = of_little_endian (take 8 (drop at page))
+
+-- What a page describes. It gives back the tree that was described.
+abbrev pub tree_in : List ℕ → Tree
+tree_in page = record { root = field 8 page; pages = field 16 page; entries = field 24 page }
+
+read-back : (page : List ℕ) (tree : Tree) → Describes page tree → tree_in page ≡ tree
+read-back page tree is =
+    ap tree_in is.is
+    ∙ ap (λ it. record { root = it; pages = of_little_endian (little_endian 8 tree.pages);
+          entries = of_little_endian (little_endian 8 tree.entries) }) (there-and-back 8 tree.root is.root)
+    ∙ ap (λ it. record { root = tree.root; pages = it; entries = of_little_endian (little_endian 8 tree.entries) })
+        (there-and-back 8 tree.pages is.pages)
+    ∙ ap (λ it. record { root = tree.root; pages = tree.pages; entries = it }) (there-and-back 8 tree.entries is.entries)
+
+pub one-tree : (page : List ℕ) (tree other : Tree) → Describes page tree → Describes page other → tree ≡ other
+one-tree page tree other this that = sym (read-back page tree this) ∙ read-back page other that
+
+-- ---- Marking pages
+
+pub marked-set :
+    (used : List Bool) (at p : ℕ) → get_elem? used at ≡ Some false
+    → marked (set used at true) p ≡ marked used p + hit at p
+marked-set [] _ _ never = absurd (grind only (never))
+marked-set (own ∷ rest) zero zero is = grind only (is)
+marked-set (own ∷ rest) zero (suc p) is = grind
+marked-set (own ∷ rest) (suc at) zero is = grind
+marked-set (own ∷ rest) (suc at) (suc p) is = let more = marked-set rest at p is in grind
+
+pub marked-none : (count p : ℕ) → marked (replicate count false) p ≡ 0
+unfolding replicate
+marked-none zero _ = refl
+marked-none (suc _) zero = refl
+marked-none (suc count) (suc p) = marked-none count p
+
+marked-end : (used : List Bool) (p : ℕ) → length used ≤ p → marked used p ≡ 0
+marked-end [] _ _ = refl
+marked-end (_ ∷ _) zero short = absurd (omega only (short))
+marked-end (_ ∷ rest) (suc p) short = marked-end rest p (omega only (short))
+
+past-here : (pages p : ℕ) → pages ≤ p → past pages p ≡ 1
+past-here pages p far = grind only (far)
+
+not-past : (pages p : ℕ) → p < pages → past pages p ≡ 0
+not-past pages p near = grind only (near)
+
+same-hit : (p : ℕ) → hit p p ≡ 1
+same-hit p = grind
+
+no-hit : (page p : ℕ) → (p < page) ⊎ (page < p) → hit page p ≡ 0
+no-hit page p (inl low) = grind only (low)
+no-hit page p (inr high) = grind only (high)
+
+-- The pages from `page` on have been looked at.
+pub record Looked (used : List Bool) (free : List ℕ) (page : ℕ) : Type 0 where
+  pub within : page ≤ length used
+  pub low : (p : ℕ) → p < 3 → count free p ≡ 0
+  pub before : (p : ℕ) → p < page → count free p ≡ 0
+  pub after : (p : ℕ) → 3 ≤ p → page ≤ p → count free p + marked used p + past (length used) p ≡ 1
+
+pub looked-none : (used : List Bool) → Looked used [] (length used)
+looked-none used = record {
+  within = omega;
+  low = λ _ _. refl;
+  before = λ _ _. refl;
+  after = λ p _ far.
+    let end = marked-end used p far in let beyond = past-here (length used) p far in omega only (end, beyond);
+}
+
+abbrev pub looked_on : List ℕ → ℕ → Bool → List ℕ
+looked_on free page false = free ++ page ∷ []
+looked_on free _ true = free
+
+pub looked-more :
+    (used : List Bool) (free : List ℕ) (page : ℕ) (is : Bool) → 3 ≤ page → get_elem? used page ≡ Some is
+    → Looked used free (suc page) → Looked used (looked_on free page is) page
+looked-more used free page true far at looked = record {
+  within = let within = looked.within in omega only (within);
+  low = looked.low;
+  before = λ p near. looked.before p (omega only (near));
+  after = λ p three from. elim (split page p from) [
+    | inl here ↦
+      let none = looked.before p (omega only (here)) in
+      let mark_is : marked used p ≡ 1 = ap (marked used) (sym here) ∙ ap mark at in
+      let within = looked.within in
+      let inside = not-past (length used) p (omega only (within, here)) in
+      omega only (none, mark_is, inside)
+    | inr later ↦ looked.after p three later
+  ];
+}
+  where
+    split : (page p : ℕ) → page ≤ p → (page ≡ p) ⊎ (suc page ≤ p)
+    split page p from = grind only (from)
+looked-more used free page false far at looked = record {
+  within = let within = looked.within in omega only (within);
+  low = λ p near.
+    let sum = count-append free (page ∷ []) p in
+    let was = looked.low p near in
+    let other = no-hit page p (inl (omega only (near, far))) in
+    omega only (sum, was, other);
+  before = λ p near.
+    let sum = count-append free (page ∷ []) p in
+    let was = looked.before p (omega only (near)) in
+    let other = no-hit page p (inl near) in
+    omega only (sum, was, other);
+  after = λ p three from.
+    let sum = count-append free (page ∷ []) p in
+    elim (split page p from) [
+    | inl here ↦
+      let none = looked.before p (omega only (here)) in
+      let mark_is : marked used p ≡ 0 = ap (marked used) (sym here) ∙ ap mark at in
+      let within = looked.within in
+      let inside = not-past (length used) p (omega only (within, here)) in
+      let one : hit page p ≡ 1 = ap (hit page) (sym here) ∙ same-hit page in
+      omega only (sum, none, mark_is, inside, one)
+    | inr later ↦
+      let was = looked.after p three later in
+      let other = no-hit page p (inr (omega only (later))) in
+      omega only (sum, was, other)
+  ];
+}
+  where
+    split : (page p : ℕ) → page ≤ p → (page ≡ p) ⊎ (suc page ≤ p)
+    split page p from = grind only (from)
+
+node-low : (p : ℕ) → p < 3 → is_node p ≡ 0
+node-low p low = grind only (low)
+
+node-far : (p : ℕ) → 3 ≤ p → is_node p ≡ 1
+node-far p far = grind only (far)
+
+-- Each page is used, or free, or past the file's end.
+pub all-found :
+    (used : List Bool) (free : List ℕ) (uses : ℕ → ℕ) (pages : ℕ) → length used ≡ pages
+    → ((p : ℕ) → p < 3 → count free p ≡ 0)
+    → ((p : ℕ) → 3 ≤ p → count free p + marked used p + past (length used) p ≡ 1)
+    → ((p : ℕ) → marked used p ≡ uses p) → ((p : ℕ) → uses p + past pages p ≤ is_node p) → (p : ℕ)
+    → uses p + (count free p + past pages p) ≡ is_node p
+all-found used free uses pages length-is low rest marks once p =
+    elim (split p) [
+      | inl near ↦
+        let none = low p near in let zero_node = node-low p near in let most = once p in
+        omega only (none, zero_node, most)
+      | inr far ↦
+        let one = rest p far in let node = node-far p far in let is = marks p in
+        let end : past (length used) p ≡ past pages p = ap (λ n. past n p) length-is in
+        omega only (one, node, is, end)
+    ]
+  where
+    split : (p : ℕ) → (p < 3) ⊎ (3 ≤ p)
+    split p = grind
+
+pub root-there : (tree : Tree) → ¬ (tree.root ≡ 0) → root_of tree ≡ Some (Stored tree.root)
+root-there tree other =
+    let differs : eqb tree.root 0 ≡ false = grind only (other) in
+    ap (λ it. cond it None (Some (Stored tree.root))) differs
+
+pub root-gone : (tree : Tree) → tree.root ≡ 0 → root_of tree ≡ None
+root-gone tree is = ap (λ it. cond (eqb it 0) None (Some (Stored it))) is
+
+-- ---- Walking
+
+in-copy : (children : Children) → children_in (copy children) ≡ children
+in-copy [] = refl
+in-copy (child ∷ rest) = ap (λ it. child ∷ it) (in-copy rest)
+
+pub under-branch :
+    (file : File) (height : ℕ) (children : Children) (p : ℕ) → IsSound file height (Branch (copy children))
+    → under file height (Branch (copy children)) p ≡ total (λ child. uses file (pred height) child p) children
+under-branch _ zero _ _ never = absurd never
+under-branch file (suc height) children p _ = ap (total (λ child. uses file height child p)) (in-copy children)
+
+pub under-leaf : (file : File) (height : ℕ) (entries : Entries) (p : ℕ) → under file height (Leaf entries) p ≡ 0
+under-leaf _ zero _ _ = refl
+under-leaf _ (suc _) _ _ = refl
+
+pub total-next :
+    (many : Child → ℕ) (children : Children) (at : ℕ) (child : Key × Child) → get_elem? children at ≡ Some child
+    → total many (drop at children) ≡ many child.1 + total many (drop (suc at) children)
+total-next many children at child is = ap (total many) (drop_at children at is)
+
+pub total-over : (many : Child → ℕ) (children : Children) (at : ℕ) → length children ≤ at → total many (drop at children) ≡ 0
+total-over _ [] zero _ = refl
+total-over _ [] (suc _) _ = refl
+total-over _ (_ ∷ _) zero short = absurd (omega only (short))
+total-over many (_ ∷ rest) (suc at) short = total-over many rest at (omega only (short))
+
+pub each-there :
+    (Is : Child → Type 0) (children : Children) (at : ℕ) (child : Key × Child) → Each Is children
+    → get_elem? children at ≡ Some child → Is child.1
+each-there Is [] at child _ never = absurd (grind only (never))
+each-there Is (own ∷ _) zero child (is, _) same = subst (λ it. Is it.1) (first own child same) is
+  where
+    first : (a b : Key × Child) → Some a ≡ Some b → a ≡ b
+    first a b same = grind only (same)
+each-there Is (_ ∷ rest) (suc at) child (_, more) same = each-there Is rest at child more same
+
+-- ---- The store that opening gives
+
+pub flag-back : (selector : Bool) → not (eqb (flag selector) 0) ≡ selector
+flag-back false = refl
+flag-back true = refl
+
+pub opened :
+    (d : Disk) (bytes : Bytes) (entries : Entries) (is : Stores bytes entries) (free : List ℕ) → d.works ≡ true
+    → ((p : ℕ) → d.may p ≡ d.view p ∷ []) → d.view ≡ bytes
+    → ((p : ℕ)
+      → root_uses (file_of bytes) is.has.height (root_of is.tree) p + (count free p + past is.tree.pages p) ≡ is_node p)
+    → IsOpen d is.selector is.tree (root_of is.tree) (record { free = free; pages = is.tree.pages; written = [] }) []
+      is.tree.entries entries entries
+opened d bytes entries is free works settled same found =
+    subst
+      (λ view.
+        IsOpen (record { view = view; may = d.may; works = d.works }) is.selector is.tree (root_of is.tree)
+          (record { free = free; pages = is.tree.pages; written = [] }) [] is.tree.entries entries entries)
+      (sym same)
+      (record {
+        settled = record {
+          works = works;
+          synced = λ p. settled p ∙ ap (λ it. it p ∷ []) same;
+          selects = is.selects;
+        };
+        describes = is.describes;
+        has = is.has;
+        unwritten = refl;
+        shared = found;
+        height = is.has.height;
+        sound = is.has.sound;
+        holds = is.has.holds;
+        counted = is.has.counted;
+        balance = λ _. omega;
+      })
+
+-- ---- An empty store
+
+pub formatted :
+    (page : List ℕ) (old : Bytes) → length page ≡ 4096 → Describes page (record { root = 0; pages = 3; entries = 0 })
+    → Stores (put 8192 page (put 4096 page (put 0 (0 ∷ []) old))) []
+formatted page old full describes =
+    let first = put 0 (0 ∷ []) old in
+    let second = put 4096 page first in
+    record {
+      selector = false;
+      selects = outside-put 8192 page second 0 (inl omega) ∙ outside-put 4096 page first 0 (inl omega)
+        ∙ inside-put 0 (0 ∷ []) old 0 0 refl;
+      tree = record { root = 0; pages = 3; entries = 0 };
+      describes = subst (λ it. Describes it (record { root = 0; pages = 3; entries = 0 }))
+        (sym (read-same 4096 4096 (put 8192 page second) second (λ p _ high. outside-put 8192 page second p (inl high))
+          ∙ ap (λ n. read 4096 n second) (sym full) ∙ read-put 4096 page first))
+        describes;
+      has = record { height = 0; sound = refl; holds = refl; counted = refl; once = λ p. omega };
+    }

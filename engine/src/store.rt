@@ -1,0 +1,307 @@
+//! The store: the tree, its transactions, and the pages that are free.
+//!
+//! Byte 0 of the file is the selector. It says which of pages 1 and 2 describes the current tree. The rest are nodes, or
+//! free. No list of the free pages is kept on disk: opening the store walks the tree, and what it doesn't meet is free.
+
+use crate::{LIMIT, Placer, Tree, lay_out};
+use commit::Disk;
+use tree::{Child, Node, PAGE, Pages, nodes, removing, scanning};
+
+pub const MAGIC: [u8; 8] = [115, 116, 101, 108, 101, 0, 0, 1];
+const MAX_KEY: usize = 512;
+const MAX_VALUE: usize = 1024;
+
+#[derive(Drop)]
+#[derive(Debug)]
+pub enum Error<E> {
+    Disk(E),
+    /// The file isn't a store, or something else wrote to it.
+    Corrupt(&'static str),
+    /// A key may have 512 bytes, and a value 1,024.
+    TooLarge,
+    /// The file has 2^50 pages.
+    Full,
+    /// A commit failed, so nobody knows what is on the disk.
+    Broken,
+}
+
+/// What a store knows of its file.
+#[derive(Drop)]
+pub struct State {
+    pub selector: bool,
+    /// The committed tree.
+    pub tree: Tree,
+    /// The tree now, unless it is empty.
+    pub root: Option<Child>,
+    pub placer: Placer,
+    /// Pages of the committed tree that the new one doesn't use. A crash may still need them.
+    pub replaced: Vec<u64>,
+    /// How many entries the tree has now.
+    pub entries: u64,
+    pub changed: bool,
+}
+
+#[derive(Drop)]
+pub struct Nodes<D: Disk> {
+    pub disk: D,
+}
+
+#[derive(Drop)]
+pub struct Store<D: Disk> {
+    pub nodes: Nodes<D>,
+    pub state: State,
+    pub broken: bool,
+}
+
+impl<D: Disk> Pages for Nodes<D> {
+    type Error = Error<D::Error>;
+    ghost file = { λ it. specs.bytes.file_of (D-Disk.state it.disk).view };
+    ghost may_fail = { λ _. ⊤ };
+
+    fn load(&self, page: u64) -> Result<Node, Error<D::Error>> {
+        if page >= LIMIT {
+            return Err(Error::Corrupt("a page lies outside the file"));
+        }
+        let mut bytes = vec![0; PAGE];
+        if let Err(error) = self.disk.read(page as usize * PAGE, &mut bytes) {
+            return Err(Error::Disk(error));
+        }
+        match codec::decode(&bytes) {
+            Some(node) => Ok(node),
+            None => Err(Error::Corrupt("a page is no node")),
+        }
+    }
+}
+
+impl<D: Disk> Store<D> {
+    // ---- Reading, which sees the transaction's own changes
+
+    /// How many entries it has now.
+    pub fn len(&self) -> u64
+        ghost world: { specs.stores.World }
+        requires { specs.stores.Works self.now.broken world (D-Disk.state self.now.nodes.disk) self.now.state }
+        ensures { self.now.broken ≡ false → result ≡ length world.now }
+    {
+        self.state.entries
+    }
+
+    pub fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Error<D::Error>>
+        ghost world: { specs.stores.World }
+        requires { specs.stores.Works self.now.broken world (D-Disk.state self.now.nodes.disk) self.now.state }
+        ensures finds { (value : _) → result ≡ Ok value → value ≡ specs.map.lookup key.now world.now }
+        ensures whole { (value : _) → result ≡ Ok value → self.now.broken ≡ false }
+    {
+        if self.broken {
+            return Err(Error::Broken);
+        }
+        nodes::get(&self.state.root, key, &self.nodes)
+    }
+
+    /// The first entries from this key on, in order, and at most `limit` of them.
+    pub fn scan(&self, from: &[u8], limit: usize) -> Result<Vec<(Vec<u8>, Vec<u8>)>, Error<D::Error>>
+        ghost world: { specs.stores.World }
+        requires { specs.stores.Works self.now.broken world (D-Disk.state self.now.nodes.disk) self.now.state }
+        ensures { (found : _) → result ≡ Ok found → found ≡ take limit (specs.map.since from.now world.now) }
+    {
+        if self.broken {
+            return Err(Error::Broken);
+        }
+        let mut found = Vec::new();
+        scanning::scan(&self.state.root, from, limit, &mut found, &self.nodes)?;
+        Ok(found)
+    }
+
+    // ---- Changing. If one of these fails, the whole transaction is undone, unless the entry was too large.
+
+    pub fn put(&mut self, key: &[u8], value: &[u8]) -> Result<(), Error<D::Error>>
+        ghost world: { specs.stores.World }
+        requires { specs.stores.Works self.old.broken world (D-Disk.state self.old.nodes.disk) self.old.state }
+        ensures puts {
+            (done : _) → result ≡ Ok done
+            → (self.new.broken ≡ false)
+              × specs.stores.Holds (D-Disk.state self.new.nodes.disk) self.new.state world.committed
+                  (specs.map.put key.now value.now world.now)
+        }
+        ensures fails {
+            (error : _) → result ≡ Err error → self.new.broken ≡ false
+            → specs.stores.Holds (D-Disk.state self.new.nodes.disk) self.new.state world.committed world.now
+              ⊎ specs.stores.Holds (D-Disk.state self.new.nodes.disk) self.new.state world.committed world.committed
+        }
+        ensures keeps { self.new.nodes ≡ self.old.nodes }
+    {
+        if self.broken {
+            return Err(Error::Broken);
+        }
+        if key.len() > MAX_KEY || value.len() > MAX_VALUE {
+            return Err(Error::TooLarge);
+        }
+        if self.state.entries == u64::MAX {
+            return Err(Error::Full);
+        }
+        self.state.changed = true;
+        match nodes::put_root(self.state.root.take(), key, value, &self.nodes, &mut self.state.replaced) {
+            Ok((root, is_new)) => {
+                self.state.root = Some(root);
+                if is_new {
+                    self.state.entries += 1;
+                }
+                Ok(())
+            }
+            Err(error) => {
+                undo(&mut self.state);
+                Err(error)
+            }
+        }
+    }
+
+    /// Returns whether the key was there.
+    pub fn delete(&mut self, key: &[u8]) -> Result<bool, Error<D::Error>>
+        ghost world: { specs.stores.World }
+        requires { specs.stores.Works self.old.broken world (D-Disk.state self.old.nodes.disk) self.old.state }
+        ensures removes {
+            (done : _) → result ≡ Ok done
+            → (self.new.broken ≡ false)
+              × specs.stores.Holds (D-Disk.state self.new.nodes.disk) self.new.state world.committed
+                  (specs.map.remove key.now world.now)
+        }
+        ensures tells { (done : _) → result ≡ Ok done → specs.tree.CountsDown done key.now world.now }
+        ensures fails {
+            (error : _) → result ≡ Err error → self.new.broken ≡ false
+            → specs.stores.Holds (D-Disk.state self.new.nodes.disk) self.new.state world.committed world.now
+              ⊎ specs.stores.Holds (D-Disk.state self.new.nodes.disk) self.new.state world.committed world.committed
+        }
+        ensures keeps { self.new.nodes ≡ self.old.nodes }
+    {
+        // Without this, it would write the pages on its way again for nothing.
+        if self.get(key)?.is_none() {
+            return Ok(false);
+        }
+        self.state.changed = true;
+        match removing::remove_root(self.state.root.take(), key, &self.nodes, &mut self.state.replaced) {
+            Ok((root, was_there)) => {
+                self.state.root = root;
+                if was_there {
+                    self.state.entries -= 1;
+                }
+                Ok(was_there)
+            }
+            Err(error) => {
+                undo(&mut self.state);
+                Err(error)
+            }
+        }
+    }
+
+    /// Undoes what was changed since the last commit.
+    pub fn rollback(&mut self)
+        ghost world: { specs.stores.World }
+        requires { specs.stores.Works self.old.broken world (D-Disk.state self.old.nodes.disk) self.old.state }
+        ensures undoes {
+            self.old.broken ≡ false
+            → specs.stores.Holds (D-Disk.state self.new.nodes.disk) self.new.state world.committed world.committed
+        }
+        ensures keeps { (self.new.nodes ≡ self.old.nodes) × (self.new.broken ≡ self.old.broken) }
+    {
+        undo(&mut self.state);
+    }
+
+    /// Makes the changes durable. After an error, or a crash at any moment, opening the file gives all of them or none.
+    pub fn commit(&mut self) -> Result<(), Error<D::Error>>
+        ghost world: { specs.stores.World }
+        requires works { specs.stores.Works self.old.broken world (D-Disk.state self.old.nodes.disk) self.old.state }
+        // The disk's `allows` binds every write before it is made, so this also holds for a commit that is killed.
+        requires safe {
+            (after : _) → specs.stores.Stores after world.committed ⊎ specs.stores.Stores after world.now
+            → D-Disk.allows self.old.nodes.disk after
+        }
+        ensures done {
+            (it : _) → result ≡ Ok it
+            → (self.new.broken ≡ false)
+              × specs.stores.Holds (D-Disk.state self.new.nodes.disk) self.new.state world.now world.now
+        }
+        // Nothing can be read or changed until the file is opened again.
+        ensures stops { (error : _) → result ≡ Err error → self.new.broken ≡ true }
+        ensures always {
+            self.old.broken ≡ false → (after : _) → specs.disk.Leaves (D-Disk.state self.new.nodes.disk) after
+            → specs.stores.Stores after world.committed ⊎ specs.stores.Stores after world.now
+        }
+    {
+        if self.broken {
+            return Err(Error::Broken);
+        }
+        if !self.state.changed {
+            return Ok(());
+        }
+        self.broken = true;
+        let Some(page) = lay_out_root(self.state.root.take(), &mut self.state.placer) else {
+            return Err(Error::Full);
+        };
+        let tree = Tree { root: page, pages: self.state.placer.pages, entries: self.state.entries };
+        let description = describe(&tree);
+        match commit::commit(&mut self.nodes.disk, self.state.selector, &self.state.placer.written, &description) {
+            Ok(selector) => {
+                settle(&mut self.state, selector, tree);
+                self.broken = false;
+                Ok(())
+            }
+            Err(error) => Err(Error::Disk(error)),
+        }
+    }
+}
+
+/// Goes back to the committed tree.
+fn undo(state: &mut State)
+    ensures { state.new ≡ specs.stores.undone state.old }
+{
+    state.root = child_of(&state.tree);
+    state.replaced.clear();
+    state.entries = state.tree.entries;
+    state.changed = false;
+}
+
+/// The tree has been committed, so the pages that it replaced are free.
+fn settle(state: &mut State, selector: bool, tree: Tree)
+    ensures { state.new ≡ specs.stores.settled state.old selector tree }
+{
+    state.selector = selector;
+    state.root = child_of(&tree);
+    state.tree = tree;
+    state.placer.written.clear();
+    state.placer.free.append(&mut state.replaced);
+    state.changed = false;
+}
+
+/// Returns the root's page, or 0 if there is none.
+fn lay_out_root(root: Option<Child>, placer: &mut Placer) -> Option<u64>
+    ghost file: { specs.tree.File }
+    ghost height: { ℕ }
+    requires sound { specs.tree.IsRoot file height root }
+    requires fair { specs.place.IsFair placer.old }
+    ensures { (page : _) → result ≡ Some page → specs.stores.RootPlaced file height root page placer.old placer.new }
+{
+    let Some(child) = root else {
+        return Some(0);
+    };
+    match lay_out(child, placer)? {
+        Child::Stored(page) => Some(page),
+        Child::Loaded(_) => None,
+    }
+}
+
+pub fn child_of(tree: &Tree) -> Option<Child>
+    ensures { result ≡ specs.stores.root_of tree.now }
+{
+    if tree.root == 0 { None } else { Some(Child::Stored(tree.root)) }
+}
+
+pub fn describe(tree: &Tree) -> Vec<u8>
+    ensures says { specs.stores.Describes result tree.now }
+    ensures full { length result ≡ 4096 }
+{
+    let mut page = MAGIC.to_vec();
+    page.extend_from_slice(&tree.root.to_le_bytes());
+    page.extend_from_slice(&tree.pages.to_le_bytes());
+    page.extend_from_slice(&tree.entries.to_le_bytes());
+    page.resize(PAGE, 0);
+    page
+}

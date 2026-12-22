@@ -4,16 +4,12 @@ from Rattle.codec.specs.Layout use AreStored, IsSmall, IsStored, IsWhole, parse
 from Rattle.commit.specs.Layout use AreFit
 from Rattle.engine.specs.Twins use Agree, Twins
 from Rattle.engine.types use Placer
-from Rattle.tree.specs.Tree use Children, File, IsSound, child_sizes, entries_of, hit as hits, inside, node_of, total, under, uses
+from Rattle.tree.specs.Tree use Children, count, File, IsSound, child_sizes, entries_of, hit as hits, inside, node_of, total, under, uses
 from Rattle.tree.types use nodes-Child as Child, nodes-Node as Node
 from RattleGenerated.Prelude use List, [], cond, leb, ℕ, ⊤, ◌+◌, ◌∷◌, ◌≡◌, ◌≤◌
 
 abbrev pub hit : ℕ → ℕ → ℕ
 hit page p = hits page p
-
-abbrev pub count : List ℕ → ℕ → ℕ
-count [] _ = 0
-count (page ∷ rest) p = hit page p + count rest p
 
 abbrev pub count_written : List (ℕ × List ℕ) → ℕ → ℕ
 count_written [] _ = 0

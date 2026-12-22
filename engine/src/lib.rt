@@ -1,13 +1,30 @@
-//! Gives the nodes that a transaction has changed their pages.
+//! The store (`store.rt`), and how its file is opened (`open.rt`). This file gives the nodes that a transaction has changed
+//! their pages.
 //!
 //! `specs/Place.antt` says what that keeps: in a file with these pages, the tree has the same entries. Each page is one
 //! that the current tree doesn't use, and is written once.
 #![targets("x86_64-linux")]
 
+pub mod open;
+pub mod store;
+
+pub use crate::open::format;
+pub use crate::store::{Error, Store};
+
 use tree::{Child, Node};
 
 /// No page may have this number or a later one, so that no offset overflows.
-const LIMIT: u64 = 1 << 50;
+pub const LIMIT: u64 = 1 << 50;
+
+/// What the description of a tree says.
+#[derive(Clone, Copy)]
+pub struct Tree {
+    /// 0 if the tree is empty.
+    pub root: u64,
+    /// How many pages the file has, free ones too.
+    pub pages: u64,
+    pub entries: u64,
+}
 
 /// Which pages the next commit may write, and what it writes there.
 #[derive(Drop)]

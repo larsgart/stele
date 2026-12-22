@@ -177,7 +177,8 @@ fn take_size(bytes: &[u8]) -> Option<(usize, &[u8])>
     Some((*low as usize + *high as usize * 256, rest))
 }
 
-fn take_page(bytes: &[u8]) -> Option<(u64, &[u8])>
+/// Reads a number of 8 bytes, and returns what is left.
+pub fn take_page(bytes: &[u8]) -> Option<(u64, &[u8])>
     ensures {
         (out : _) → result ≡ Some out → (out.0 < 2 ^ 64) × (bytes.now ≡ specs.bits.little_endian 8 out.0 ++ out.1.now)
     }

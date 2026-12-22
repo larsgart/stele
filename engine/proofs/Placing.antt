@@ -7,14 +7,14 @@ from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_at
 from Rattle.engine.crate.proofs.Heights use pred
 from Rattle.engine.specs.Place use
-    AllPlaced, AreTwins, HasPages, IsFair, IsTwin, Moved, Placed, PlacedUnder, avail, count, count_written, hit
+    AllPlaced, AreTwins, HasPages, IsFair, IsTwin, Moved, Placed, PlacedUnder, avail, count_written, hit
 from Rattle.engine.specs.Twins use
     Agree, Same, Twins, same-child, same-node, twins-gather, twins-kids
 from Rattle.engine.types use Placer
 from Rattle.tree.specs.Map use Key
 from Rattle.tree.specs.Pages use sum
 from Rattle.tree.specs.Tree use
-    Children, Each, Entries, File, IsSound, child_sizes, entries_of, inside, node_of, total, under, uses
+    Children, Each, Entries, File, IsSound, count, child_sizes, entries_of, inside, node_of, total, under, uses
 from Rattle.tree.types use
     Branch, Leaf, Loaded, Stored, nodes-Child as Child, nodes-Node as Node, nodes-Node-Branch-pair-list-back as copy,
     nodes-Node-Branch-pair-list-view as children_in
@@ -34,7 +34,7 @@ ruleset default_tactic = (auto, append-nil, append_assoc)
 abbrev pub Written : Type 0
 Written = List (ℕ × List ℕ)
 
-count-append : (a b : List ℕ) (p : ℕ) → count (a ++ b) p ≡ count a p + count b p
+pub count-append : (a b : List ℕ) (p : ℕ) → count (a ++ b) p ≡ count a p + count b p
 count-append [] b p = omega
 count-append (page ∷ a) b p = let more = count-append a b p in omega only (more)
 

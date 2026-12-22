@@ -6,11 +6,15 @@ mod files;
 mod random;
 mod sim;
 
+use commit::Disk;
+use engine::open::find_free;
+use engine::{Error, Store};
 use random::Random;
 use sim::SimDisk;
 use std::collections::BTreeMap;
 use std::env;
-use store::{Disk, Store};
+use std::io;
+use tree::{Child, Node};
 
 type Map = BTreeMap<Vec<u8>, Vec<u8>>;
 
@@ -59,7 +63,7 @@ fn history(seed: u64, tally: &mut Tally) -> Result<(), String> {
     let keys = [20, 300, 3000][random.below(3)];
     let long = random.chance(3);
     let mut disk = SimDisk::new();
-    store::store::format(&mut disk).map_err(|_| "format failed")?;
+    engine::format(&mut disk).map_err(|_| "format failed")?;
     disk.sync().map_err(|_| "format failed")?;
     let mut store = open(disk)?;
     let mut durable = Map::new();
@@ -85,34 +89,34 @@ fn history(seed: u64, tally: &mut Tally) -> Result<(), String> {
         if store.get(&key).map_err(|e| format!("get: {e:?}"))?.as_ref() != now.get(&key) {
             return Err("get disagrees".into());
         }
-        compare_from(&mut store, &now, &key, 1 + random.below(40))?;
+        compare_from(&store, &now, &key, 1 + random.below(40))?;
 
         if random.chance(8) {
             store.rollback();
-            compare(&mut store, &durable)?;
+            compare(&store, &durable)?;
             continue;
         }
 
         // Sometimes something goes wrong at one of the commit's calls. There are 4 besides the nodes' writes.
         if random.chance(3) {
-            let calls = random.below(store.fresh_pages() + 5);
-            store.disk().cut_after(calls, random.chance(4));
+            let calls = random.below(fresh_pages(&store.state.root) + 5);
+            store.nodes.disk.cut_after(calls, random.chance(4));
         }
         let is_in_doubt = store.commit().is_err();
         if !is_in_doubt {
             tally.commits += 1;
             durable = now.clone();
-            if !store.disk().sync_has_failed() {
-                store.disk().revive();
+            if !store.nodes.disk.sync_has_failed() {
+                store.nodes.disk.revive();
             }
-            store.verify().map_err(|e| format!("after a commit: {e:?}"))?;
-            compare(&mut store, &durable)?;
-            tally.most_pages = tally.most_pages.max(store.pages().0);
-            if !store.disk().sync_has_failed() && !random.chance(4) {
+            verify(&store).map_err(|e| format!("after a commit: {e:?}"))?;
+            compare(&store, &durable)?;
+            tally.most_pages = tally.most_pages.max(store.state.tree.pages);
+            if !store.nodes.disk.sync_has_failed() && !random.chance(4) {
                 continue;
             }
         }
-        let mut disk = store.into_disk();
+        let mut disk = store.nodes.disk;
         if disk.sync_has_failed() {
             tally.failed_syncs += 1;
         }
@@ -126,16 +130,16 @@ fn history(seed: u64, tally: &mut Tally) -> Result<(), String> {
             tally.crashes += 1;
         }
         store = open(disk)?;
-        store.verify().map_err(|e| format!("after a crash: {e:?}"))?;
+        verify(&store).map_err(|e| format!("after a crash: {e:?}"))?;
         if is_in_doubt {
-            if compare(&mut store, &now).is_ok() {
+            if compare(&store, &now).is_ok() {
                 tally.kept_new += 1;
                 durable = now;
             } else {
                 tally.kept_old += 1;
             }
         }
-        compare(&mut store, &durable).map_err(|e| format!("after a crash: {e}"))?;
+        compare(&store, &durable).map_err(|e| format!("after a crash: {e}"))?;
     }
     Ok(())
 }
@@ -144,14 +148,44 @@ fn open(disk: SimDisk) -> Result<Store<SimDisk>, String> {
     Store::open(disk).map_err(|e| format!("open: {e:?}"))
 }
 
-fn compare(store: &mut Store<SimDisk>, map: &Map) -> Result<(), String> {
+/// Checks what a program that uses the store can't see. Its transaction has to be over.
+fn verify(store: &Store<SimDisk>) -> Result<(), Error<io::Error>> {
+    let mut unused = find_free(&store.nodes, &store.state.tree)?;
+    let mut free = store.state.placer.free.clone();
+    unused.sort();
+    free.sort();
+    if unused != free { Err(Error::Corrupt("the free pages are wrong")) } else { Ok(()) }
+}
+
+/// How many nodes a commit would write now.
+fn fresh_pages(root: &Option<Child>) -> usize {
+    match root {
+        Some(child) => count_loaded(child),
+        None => 0,
+    }
+}
+
+fn count_loaded(child: &Child) -> usize {
+    let Child::Loaded(node) = child else {
+        return 0;
+    };
+    let mut count = 1;
+    if let Node::Branch(children) = &**node {
+        for (_, child) in children.iter() {
+            count += count_loaded(child);
+        }
+    }
+    count
+}
+
+fn compare(store: &Store<SimDisk>, map: &Map) -> Result<(), String> {
     if store.len() != map.len() as u64 {
         return Err(format!("it has {} entries, and should have {}", store.len(), map.len()));
     }
     compare_from(store, map, &[], usize::MAX)
 }
 
-fn compare_from(store: &mut Store<SimDisk>, map: &Map, from: &[u8], limit: usize) -> Result<(), String> {
+fn compare_from(store: &Store<SimDisk>, map: &Map, from: &[u8], limit: usize) -> Result<(), String> {
     let found = store.scan(from, limit).map_err(|e| format!("scan: {e:?}"))?;
     let mut at = 0;
     for (key, value) in map.iter() {

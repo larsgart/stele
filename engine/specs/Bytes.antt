@@ -1,0 +1,170 @@
+-- What a file's bytes hold.
+
+from Rattle.codec.specs.Layout use parse
+from Rattle.commit.specs.Disk use Bytes, byte_at, over, put, read
+from Rattle.commit.specs.Layout use AreFit, Away, AwayFrom, Pages, after_commit, flag, lay, spare
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.engine.specs.Place use HasPages, count_written, hit
+from Rattle.tree.specs.Tree use File
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set, take-append-drop, length-append,
+    take-set_of_le, drop-set_of_lt
+from std.List use append-nil, append_assoc, map
+from std.Path use ap, subst, sym, ◌∙◌
+
+ruleset default_tactic = (auto, append-nil, append_assoc)
+
+abbrev pub page_at : Bytes → ℕ → List ℕ
+page_at bytes p = read (p * 4096) 4096 bytes
+
+abbrev pub file_of : Bytes → File
+file_of bytes p = parse (page_at bytes p)
+
+-- ---- Reading what was written
+
+pub read-same :
+    (from count : ℕ) (x y : Bytes) → ((p : ℕ) → from ≤ p → p < from + count → x p ≡ y p)
+    → read from count x ≡ read from count y
+read-same _ zero _ _ _ = refl
+read-same from (suc count) x y same =
+    ap (λ it. it ∷ read (suc from) count x) (same from omega omega)
+    ∙ ap (λ it. y from ∷ it)
+        (read-same (suc from) count x y (λ p low high. same p (omega only (low)) (omega only (high))))
+
+pub inside-put :
+    (offset : ℕ) (bytes : List ℕ) (old : Bytes) (i b : ℕ) → get_elem? bytes i ≡ Some b
+    → put offset bytes old (offset + i) ≡ b
+inside-put offset bytes old i b is =
+    let after : leb offset (offset + i) ≡ true = grind in
+    let at : offset + i - offset ≡ i = omega in
+    ap (λ it. over (cond it (get_elem? bytes (offset + i - offset)) None) (old (offset + i))) after
+    ∙ ap (λ it. over (get_elem? bytes it) (old (offset + i))) at ∙ ap (λ it. over it (old (offset + i))) is
+
+read-of :
+    (from : ℕ) (bytes : List ℕ) (x : Bytes) → ((i b : ℕ) → get_elem? bytes i ≡ Some b → x (from + i) ≡ b)
+    → read from (length bytes) x ≡ bytes
+read-of _ [] _ _ = refl
+read-of from (b ∷ rest) x has =
+    let here : from + 0 ≡ from = omega in
+    ap (λ it. it ∷ read (suc from) (length rest) x) (ap x (sym here) ∙ has 0 b refl)
+    ∙ ap (λ it. b ∷ it)
+        (read-of (suc from) rest x (λ i c is.
+          let next : suc from + i ≡ from + suc i = omega in ap x next ∙ has (suc i) c is))
+
+pub read-put : (from : ℕ) (bytes : List ℕ) (old : Bytes) → read from (length bytes) (put from bytes old) ≡ bytes
+read-put from bytes old = read-of from bytes (put from bytes old) (inside-put from bytes old)
+
+past-end : (bytes : List ℕ) (i : ℕ) → length bytes ≤ i → get_elem? bytes i ≡ None
+past-end [] _ _ = refl
+past-end (_ ∷ _) zero short = absurd (omega only (short))
+past-end (_ ∷ rest) (suc i) short = past-end rest i (omega only (short))
+
+pub outside-put :
+    (offset : ℕ) (bytes : List ℕ) (old : Bytes) (p : ℕ) → (p < offset) ⊎ (offset + length bytes ≤ p)
+    → put offset bytes old p ≡ old p
+outside-put offset bytes old p (inl low) =
+    let before : leb offset p ≡ false = grind only (low) in
+    ap (λ it. over (cond it (get_elem? bytes (p - offset)) None) (old p)) before
+outside-put offset bytes old p (inr high) =
+    let after : leb offset p ≡ true = grind only (high) in
+    ap (λ it. over (cond it (get_elem? bytes (p - offset)) None) (old p)) after
+    ∙ ap (λ it. over it (old p)) (past-end bytes (p - offset) (omega only (high)))
+
+pub lay-away : (pages : Pages) (before : Bytes) (p : ℕ) → AreFit pages → AwayFrom pages p → lay pages before p ≡ before p
+lay-away [] _ _ _ _ = refl
+lay-away (page ∷ rest) before p (_, _, full, fit) (away, others) =
+    lay-away rest (put (page.0 * 4096) page.1 before) p fit others
+    ∙ outside-put (page.0 * 4096) page.1 before p
+        (elim away [ inl low ↦ inl low | inr high ↦ inr (omega only (high, full)) ])
+
+-- ---- Pages
+
+-- This byte is in that page.
+abbrev pub In : ℕ → ℕ → Type 0
+In page p = (page * 4096 ≤ p) × (p < page * 4096 + 4096)
+
+other-page : (page other : ℕ) → hit page other ≡ 0 → (page < other) ⊎ (other < page)
+other-page page other none = grind
+
+pub not-written :
+    (pages : Pages) (page p : ℕ) → count_written pages page ≡ 0 → In page p → AwayFrom pages p
+not-written [] _ _ _ _ = tt
+not-written (own ∷ rest) page p none (low, high) =
+    (elim (other-page own.0 page (omega only (none))) [
+        | inl less ↦ inr (omega only (less, low))
+        | inr more ↦ inl (omega only (more, high))
+      ],
+      not-written rest page p (omega only (none)) (low, high))
+
+-- A page that this doesn't write is as it was.
+pub lay-keeps :
+    (pages : Pages) (before : Bytes) (page : ℕ) → AreFit pages → count_written pages page ≡ 0
+    → page_at (lay pages before) page ≡ page_at before page
+lay-keeps pages before page fit none =
+    read-same (page * 4096) 4096 (lay pages before) before (λ p low high.
+      lay-away pages before p fit (not-written pages page p none (low, high)))
+
+-- And one that this writes once has what was written.
+abbrev pub Once : Pages → Type 0
+Once pages = (p : ℕ) → count_written pages p ≤ 1
+
+hit-itself : (page : ℕ) → hit page page ≡ 1
+hit-itself page = grind
+
+pub lay-writes : (pages : Pages) (before : Bytes) → AreFit pages → Once pages → HasPages (file_of (lay pages before)) pages
+lay-writes [] _ _ _ = tt
+lay-writes (page ∷ rest) before (low, small, full, fit) once =
+    let next = put (page.0 * 4096) page.1 before in
+    let itself = hit-itself page.0 in
+    let one = once page.0 in
+    (ap parse (lay-keeps rest next page.0 fit (omega only (itself, one))
+        ∙ ap (λ it. read (page.0 * 4096) it next) (sym full) ∙ read-put (page.0 * 4096) page.1 before),
+      lay-writes rest next fit (λ p. let all = once p in omega only (all)))
+
+-- ---- The whole commit
+
+pub record After (selector : Bool) (pages : Pages) (description : List ℕ) (before after : Bytes) : Type 0 where
+  pub selects : after 0 ≡ flag (not selector)
+  pub describes : read (spare selector) 4096 after ≡ description
+  pub writes : HasPages (file_of after) pages
+  pub keeps : (page : ℕ) → 3 ≤ page → count_written pages page ≡ 0 → file_of after page ≡ file_of before page
+
+has-same :
+    (now other : File) (pages : Pages) → AreFit pages → ((page : ℕ) → 3 ≤ page → other page ≡ now page)
+    → HasPages now pages → HasPages other pages
+has-same _ _ [] _ _ _ = tt
+has-same now other (page ∷ rest) (low, _, _, fit) same (one, more) =
+    (same page.0 low ∙ one, has-same now other rest fit same more)
+
+spare-low : (selector : Bool) → (4096 ≤ spare selector) × (spare selector ≤ 8192)
+spare-low false = (omega, omega)
+spare-low true = (omega, omega)
+
+pub committed :
+    (selector : Bool) (pages : Pages) (description : List ℕ) (before : Bytes) → AreFit pages → Once pages
+    → length description ≡ 4096
+    → After selector pages description before (after_commit selector pages description before)
+committed selector pages description before fit once full =
+    let laid = lay pages before in
+    let described = put (spare selector) description laid in
+    let after = after_commit selector pages description before in
+    let byte : List ℕ = flag (not selector) ∷ [] in
+    let (low, high) = spare-low selector in
+    let same : (page : ℕ) → 3 ≤ page → file_of after page ≡ file_of laid page =
+      λ page far. ap parse (read-same (page * 4096) 4096 after laid (λ p start _.
+        outside-put 0 byte described p (inr (omega only (far, start)))
+        ∙ outside-put (spare selector) description laid p (inr (omega only (far, start, high, full))))) in
+    record {
+      selects = inside-put 0 byte described 0 (flag (not selector)) refl;
+      describes =
+        read-same (spare selector) 4096 after described (λ p start _.
+          outside-put 0 byte described p (inr (omega only (start, low))))
+        ∙ ap (λ it. read (spare selector) it described) (sym full) ∙ read-put (spare selector) description laid;
+      writes = has-same (file_of laid) (file_of after) pages fit same (lay-writes pages before fit once);
+      keeps = λ page far none. same page far ∙ ap parse (lay-keeps pages before page fit none);
+    }

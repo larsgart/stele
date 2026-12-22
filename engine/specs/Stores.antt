@@ -1,0 +1,132 @@
+-- When a file is a store that has these entries.
+
+from Rattle.commit.specs.Disk use Bytes, Disk, read
+from Rattle.commit.specs.Layout use IsSettled, flag, spare
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.engine.specs.Bytes use file_of
+from Rattle.engine.specs.Place use IsFair, Placed, avail
+from Rattle.engine.types use Placer, Tree, store-State as State
+from Rattle.tree.specs.Tree use count, Entries, File, IsRoot, root_entries, root_uses
+from Rattle.tree.types use Stored, nodes-Child as Child
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set, take-append-drop, length-append,
+    take-set_of_le, drop-set_of_lt
+from std.List use append-nil, append_assoc, map
+from std.Path use ap, subst, sym, ◌∙◌
+
+ruleset default_tactic = (append-nil, append_assoc)
+
+-- "stele", and the version of the layout.
+abbrev pub magic : List ℕ
+magic = 115 ∷ 116 ∷ 101 ∷ 108 ∷ 101 ∷ 0 ∷ 0 ∷ 1 ∷ []
+
+abbrev pub described : Tree → List ℕ
+described tree = magic ++ (little_endian 8 tree.root ++ (little_endian 8 tree.pages ++ little_endian 8 tree.entries))
+
+pub record Describes (page : List ℕ) (tree : Tree) : Type 0 where
+  pub rest : List ℕ
+  pub is : page ≡ described tree ++ rest
+  pub root : tree.root < 2 ^ 64
+  pub pages : tree.pages < 2 ^ 64
+  pub entries : tree.entries < 2 ^ 64
+
+abbrev pub root_of : Tree → Option Child
+root_of tree = cond (eqb tree.root 0) None (Some (Stored tree.root))
+
+-- Pages 0, 1 and 2 aren't nodes.
+abbrev pub is_node : ℕ → ℕ
+is_node p = cond (leb 3 p) 1 0
+
+pub record HasTree (file : File) (tree : Tree) (entries : Entries) : Type 0 where
+  pub height : ℕ
+  pub sound : IsRoot file height (root_of tree)
+  pub holds : root_entries file height (root_of tree) ≡ entries
+  pub counted : tree.entries ≡ length entries
+  -- No page is used twice, and each is in the file.
+  pub once : (p : ℕ) → root_uses file height (root_of tree) p + cond (leb tree.pages p) 1 0 ≤ is_node p
+
+-- To open a file gives these entries.
+pub record Stores (bytes : Bytes) (entries : Entries) : Type 0 where
+  pub selector : Bool
+  pub selects : bytes 0 ≡ flag selector
+  pub tree : Tree
+  pub describes : Describes (read (spare (not selector)) 4096 bytes) tree
+  pub has : HasTree (file_of bytes) tree entries
+
+-- An open store. A crash, or a rollback, gives the committed entries, and a commit the ones that it has now.
+pub record IsOpen
+    (d : Disk) (selector : Bool) (tree : Tree) (root : Option Child) (placer : Placer) (replaced : List ℕ) (entries : ℕ)
+    (committed now : Entries) : Type 0 where
+  pub settled : IsSettled selector d
+  pub describes : Describes (read (spare (not selector)) 4096 d.view) tree
+  pub has : HasTree (file_of d.view) tree committed
+  pub unwritten : placer.written ≡ []
+  -- Each page is used by the committed tree, or free.
+  pub shared : (p : ℕ) → root_uses (file_of d.view) has.height (root_of tree) p + avail placer p ≡ is_node p
+  pub height : ℕ
+  pub sound : IsRoot (file_of d.view) height root
+  pub holds : root_entries (file_of d.view) height root ≡ now
+  pub counted : entries ≡ length now
+  -- What the tree has stopped using is on the list of replaced pages.
+  pub balance :
+    (p : ℕ)
+    → root_uses (file_of d.view) height root p + count replaced p ≡ root_uses (file_of d.view) has.height (root_of tree) p
+
+abbrev pub Holds : Disk → State → Entries → Entries → Type 0
+Holds d it committed now =
+    IsOpen d it.selector it.tree it.root it.placer it.replaced it.entries committed now
+    × (it.changed ≡ false → committed ≡ now)
+
+abbrev pub undone : State → State
+undone it = record {
+  selector = it.selector; tree = it.tree; root = root_of it.tree; placer = it.placer; replaced = [];
+  entries = it.tree.entries; changed = false;
+}
+
+-- The committed store: nothing is unwritten, and the replaced pages are free.
+abbrev pub freed : Placer → List ℕ → Placer
+freed after replaced = record { free = after.free ++ replaced; pages = after.pages; written = [] }
+
+abbrev pub settled : State → Bool → Tree → State
+settled it selector tree = record {
+  selector = selector; tree = tree; root = root_of tree; placer = freed it.placer it.replaced; replaced = [];
+  entries = it.entries; changed = false;
+}
+
+abbrev pub RootPlaced : File → ℕ → Option Child → ℕ → Placer → Placer → Type 0
+RootPlaced _ _ None page before after = (page ≡ 0) × (after ≡ before)
+RootPlaced file height (Some child) page before after = Placed file height child (Stored page) before after
+
+-- A store before a call: what a read of its file gives, how high its tree is now, and its entries.
+pub record World : Type 0 where
+  pub bytes : Bytes
+  pub height : ℕ
+  pub committed : Entries
+  pub now : Entries
+
+pub record IsIn (world : World) (d : Disk) (it : State) : Type 0 where
+  pub holds : Holds d it world.committed world.now
+  pub same : d.view ≡ world.bytes
+  pub level : holds.0.height ≡ world.height
+
+-- After a commit that failed, nobody knows.
+abbrev pub Works : Bool → World → Disk → State → Type 0
+Works broken world d it = broken ≡ false → IsIn world d it
+
+-- ---- Opening a file
+
+abbrev pub mark : Option Bool → ℕ
+mark None = 0
+mark (Some is) = cond is 1 0
+
+-- Whether this page was marked as used.
+abbrev pub marked : List Bool → ℕ → ℕ
+marked used p = mark (get_elem? used p)
+
+abbrev pub past : ℕ → ℕ → ℕ
+past pages p = cond (leb pages p) 1 0

@@ -1,0 +1,266 @@
+-- What each call does to an open store.
+
+from Rattle.commit.specs.Disk use Bytes, Disk, In, Leaves, read
+from Rattle.commit.specs.Layout use AreFit, IsSettled, OldOrNew, after_commit, flag, spare
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.engine.crate.proofs.Committing use
+    NewRoot, commit-ready, finds-either, finds-new, finds-old, new-open, no-root, open-fair, some-root
+from Rattle.engine.specs.Bytes use After, committed, file_of
+from Rattle.engine.specs.Place use IsFair, Placed, avail
+from Rattle.engine.specs.Stores use
+    Describes, HasTree, Holds, IsIn, IsOpen, RootPlaced, Stores, World, described, freed, is_node, root_of, settled, undone
+from Rattle.engine.specs.Twins use Agree, hit-itself
+from Rattle.engine.types use Placer, Tree, store-State as State
+from Rattle.tree.specs.Map use Key, less, lookup, remove
+from Rattle.tree.specs.Tree use Entries, File, IsRoot, count, root_entries, root_uses, uses
+from Rattle.tree.types use Loaded, Stored, nodes-Child as Child
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set, take-append-drop, length-append,
+    take-set_of_le, drop-set_of_lt
+from std.List use append-nil, append_assoc, map
+from std.Path use ap, subst, sym, ◌∙◌
+
+ruleset default_tactic = (auto, append-nil, append_assoc)
+
+-- ---- Before a commit
+
+abbrev pub changed_to : State → Option Child → List ℕ → ℕ → State
+changed_to it root replaced entries = record {
+  selector = it.selector; tree = it.tree; root = root; placer = it.placer; replaced = replaced; entries = entries;
+  changed = true;
+}
+
+pub holds-changed :
+    (world : World) (d : Disk) (it : State) (height : ℕ) (root : Option Child) (replaced : List ℕ) (entries : ℕ)
+    (now : Entries) → IsIn world d it → IsRoot (file_of world.bytes) height root
+    → root_entries (file_of world.bytes) height root ≡ now → entries ≡ length now
+    → ((p : ℕ)
+      → root_uses (file_of world.bytes) height root p + count replaced p
+        ≡ root_uses (file_of world.bytes) world.height it.root p + count it.replaced p)
+    → Holds d (changed_to it root replaced entries) world.committed now
+holds-changed world d it height root replaced entries now is sound holds counted balance =
+    let store = is.holds.0 in
+    let back = sym is.same in
+    (record {
+        settled = store.settled;
+        describes = store.describes;
+        has = store.has;
+        unwritten = store.unwritten;
+        shared = store.shared;
+        height = height;
+        sound = subst (λ it. IsRoot (file_of it) height root) back sound;
+        holds = subst (λ it. root_entries (file_of it) height root ≡ now) back holds;
+        counted = counted;
+        balance = λ p.
+          let new = ap (λ it. root_uses (file_of it) height root p) back in
+          let old = ap (λ it. root_uses (file_of it) world.height it_root p) back in
+          let level = ap (λ n. root_uses (file_of d.view) n it_root p) is.level in
+          let step = balance p in
+          let was = store.balance p in
+          omega only (new, old, level, step, was);
+      },
+      λ never. absurd (grind only (never)))
+  where
+    it_root : Option Child
+    it_root = it.root
+
+pub holds-undone :
+    (world : World) (d : Disk) (it : State) → IsIn world d it → Holds d (undone it) world.committed world.committed
+holds-undone world d it is =
+    let store = is.holds.0 in
+    (record {
+        settled = store.settled;
+        describes = store.describes;
+        has = store.has;
+        unwritten = store.unwritten;
+        shared = store.shared;
+        height = store.has.height;
+        sound = store.has.sound;
+        holds = store.has.holds;
+        counted = store.has.counted;
+        balance = λ p. omega;
+      },
+      λ _. refl)
+
+either : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+either true = inl refl
+either false = inr refl
+
+pub remove-absent : (key : Key) (entries : Entries) → lookup key entries ≡ None → remove key entries ≡ entries
+remove-absent _ [] _ = refl
+remove-absent key (entry ∷ rest) none =
+    elim (either (less entry.0 key)) [
+      | inl low ↦
+        let later : lookup key rest ≡ None = grind only (none, low) in
+        let more = remove-absent key rest later in
+        grind only (low, more)
+      | inr high ↦ elim (either (less key entry.0)) [
+          | inl past ↦ grind only (high, past)
+          | inr here ↦ absurd (grind only (none, high, here))
+        ]
+    ]
+
+-- ---- The description
+
+pub describes-zeros :
+    (tree : Tree) (page rest : List ℕ) → tree.root < 2 ^ 64 → tree.pages < 2 ^ 64 → tree.entries < 2 ^ 64
+    → page ≡ described tree ++ rest → Describes page tree
+describes-zeros tree page rest root pages entries is =
+    record { rest = rest; is = is; root = root; pages = pages; entries = entries }
+
+-- ---- A commit
+
+-- The new root is a page that was used or free, so it isn't 0.
+root-far :
+    (d : Disk) (selector : Bool) (tree : Tree) (child : Child) (placer placed : Placer) (replaced : List ℕ) (entries page : ℕ)
+    (old now : Entries) (store : IsOpen d selector tree (Some child) placer replaced entries old now)
+    → Placed (file_of d.view) store.height child (Stored page) placer placed → (description : List ℕ)
+    → length description ≡ 4096 → 1 ≤ page
+root-far d selector tree child placer placed replaced entries page old now store to description full =
+    let ready = commit-ready d selector tree (Some child) placer placed replaced entries old now store to.moved in
+    let after = after_commit selector placed.written description d.view in
+    let is = committed selector placed.written description d.view to.moved.fair.fit ready.once full in
+    let agree : Agree (file_of d.view) (file_of after) (uses (file_of d.view) store.height child) = λ p some.
+      let balance = store.balance p in
+      let shared = store.shared p in
+      is.keeps p (far p (omega only (some, balance, shared))) (ready.apart p (omega only (some, balance))) in
+    let counts = (to.twin (file_of after) agree is.writes).pages page in
+    let itself = hit-itself page in
+    let balance = store.balance page in
+    let shared = store.shared page in
+    let low = far page (omega only (counts, itself, balance, shared)) in
+    omega only (low)
+  where
+    far : (p : ℕ) → 1 ≤ is_node p → 3 ≤ p
+    far p some = grind
+
+abbrev pub rooted : ℕ → Option Child
+rooted page = cond (eqb page 0) None (Some (Stored page))
+
+some-rooted : (page : ℕ) → 1 ≤ page → Some (Stored page) ≡ rooted page
+some-rooted page some =
+    let other : eqb page 0 ≡ false = grind only (some) in
+    sym (ap (λ it. cond it None (Some (Stored page))) other)
+
+pub as-new-root :
+    (d : Disk) (selector : Bool) (tree : Tree) (root : Option Child) (placer placed : Placer) (replaced : List ℕ)
+    (entries page : ℕ) (old now : Entries) (store : IsOpen d selector tree root placer replaced entries old now)
+    → RootPlaced (file_of d.view) store.height root page placer placed → (description : List ℕ) → length description ≡ 4096
+    → NewRoot (file_of d.view) store.height root (rooted page) placer placed
+as-new-root d selector tree None placer placed replaced entries page old now store (none, same) description full =
+    subst (λ it. NewRoot (file_of d.view) store.height None it placer placed) (sym (ap rooted none))
+      (subst (NewRoot (file_of d.view) store.height None None placer) (sym same)
+        (no-root (file_of d.view) store.height placer store.sound
+          (open-fair d selector tree None placer replaced entries old now store)))
+as-new-root d selector tree (Some child) placer placed replaced entries page old now store to description full =
+    let some = root-far d selector tree child placer placed replaced entries page old now store to description full in
+    subst (λ it. NewRoot (file_of d.view) store.height (Some child) it placer placed) (some-rooted page some)
+      (some-root (file_of d.view) store.height child (Stored page) placer placed to)
+
+flags : (s t : Bool) → flag s ≡ flag t → s ≡ t
+flags true true _ = refl
+flags false false _ = refl
+flags true false is = absurd (omega only (is))
+flags false true is = absurd (omega only (is))
+
+abbrev pub laid : State → Placer → State
+laid it placed = record {
+  selector = it.selector; tree = it.tree; root = None; placer = placed; replaced = it.replaced; entries = it.entries;
+  changed = it.changed;
+}
+
+abbrev pub next_tree : State → ℕ → Placer → Tree
+next_tree it page placed = record { root = page; pages = placed.pages; entries = it.entries }
+
+pub record Commits (world : World) (d : Disk) (it : State) (page : ℕ) (placed : Placer) (description : List ℕ) : Type 0 where
+  pub fit : AreFit placed.written
+  pub safe :
+    (after : Bytes) → OldOrNew it.selector placed.written description world.bytes after
+    → Stores after world.committed ⊎ Stores after world.now
+  pub done :
+    (next : Disk) (selector : Bool) → IsSettled selector next
+    → next.view ≡ after_commit it.selector placed.written description world.bytes
+    → Holds next (settled (laid it placed) selector (next_tree it page placed)) world.now world.now
+
+pub commits :
+    (world : World) (d : Disk) (it : State) (page : ℕ) (placed : Placer) (description : List ℕ) → IsIn world d it
+    → RootPlaced (file_of world.bytes) world.height it.root page it.placer placed
+    → Describes description (next_tree it page placed) → length description ≡ 4096
+    → Commits world d it page placed description
+commits world d it page placed description is to describes full =
+    let store = is.holds.0 in
+    let tree = next_tree it page placed in
+    let to' : RootPlaced (file_of d.view) store.height it.root page it.placer placed =
+      subst (λ n. RootPlaced (file_of d.view) n it.root page it.placer placed) (sym is.level)
+        (subst (λ bytes. RootPlaced (file_of bytes) world.height it.root page it.placer placed) (sym is.same) to) in
+    let new : NewRoot (file_of d.view) store.height it.root (root_of tree) it.placer placed =
+      as-new-root d it.selector it.tree it.root it.placer placed it.replaced it.entries page world.committed world.now store
+        to' description full in
+    let ready = commit-ready d it.selector it.tree it.root it.placer placed it.replaced it.entries world.committed world.now
+      store new.moved in
+    record {
+      fit = new.moved.fair.fit;
+      safe = λ after either.
+        finds-either d it.selector it.tree tree it.root it.placer placed it.replaced it.entries world.committed world.now
+          store new refl refl description full describes after
+          (subst (λ it_bytes. OldOrNew it.selector placed.written description it_bytes after) (sym is.same) either);
+      done = λ next selector settled view.
+        let view' : next.view ≡ after_commit it.selector placed.written description d.view =
+          view ∙ ap (after_commit it.selector placed.written description) (sym is.same) in
+        let after : After it.selector placed.written description d.view next.view =
+          subst (After it.selector placed.written description d.view) (sym view')
+            (committed it.selector placed.written description d.view new.moved.fair.fit ready.once full) in
+        let switched : selector ≡ not it.selector =
+          flags selector (not it.selector) (sym settled.selects ∙ after.selects) in
+        let there : Describes (read (spare (not selector)) 4096 next.view) tree =
+          subst (λ s. Describes (read (spare (not s)) 4096 next.view) tree) (sym switched)
+            (subst (λ s. Describes (read (spare s) 4096 next.view) tree) (sym (twice it.selector))
+              (subst (λ page. Describes page tree) (sym after.describes) describes)) in
+        (new-open next selector tree (freed placed it.replaced) it.entries world.now settled there
+            (finds-new d it.selector it.tree tree it.root it.placer placed it.replaced it.entries world.committed world.now
+              store new refl refl description next.view after)
+            refl refl,
+          λ _. refl);
+    }
+  where
+    twice : (it : Bool) → not (not it) ≡ it
+    twice false = refl
+    twice true = refl
+
+-- ---- What the code knows, as the lemmas above take it
+
+-- With the disk as it was, a crash finds the committed entries.
+pub clean-stores :
+    (world : World) (d : Disk) (it : State) → IsIn world d it → (after : Bytes) → Leaves d after
+    → Stores after world.committed
+clean-stores world d it is after leaves =
+    let store = is.holds.0 in
+    finds-old it.selector it.tree world.committed [] d.view after store.has store.settled.selects store.describes tt
+      (λ _ _. refl)
+      (λ p _ _. only (after p) (d.view p) (subst (λ it. In (after p) it) (store.settled.synced p) (leaves p)))
+  where
+    only : (x y : ℕ) → In x (y ∷ []) → x ≡ y
+    only _ _ (inl is) = is
+    only _ _ (inr never) = absurd never
+
+pub entries-now :
+    (world : World) (d : Disk) (it : State) (root : Option Child) → IsIn world d it → root ≡ it.root
+    → root_entries (file_of world.bytes) world.height root ≡ world.now
+entries-now world d it root is same =
+    ap (λ r. root_entries (file_of world.bytes) world.height r) same
+    ∙ ap (λ bytes. root_entries (file_of bytes) world.height it.root) (sym is.same)
+    ∙ ap (λ n. root_entries (file_of d.view) n it.root) (sym is.level) ∙ is.holds.0.holds
+
+pub root-sound :
+    (world : World) (d : Disk) (it : State) (root : Option Child) → IsIn world d it → root ≡ it.root
+    → IsRoot (file_of world.bytes) world.height root
+root-sound world d it root is same =
+    subst (IsRoot (file_of world.bytes) world.height) (sym same)
+      (subst (λ bytes. IsRoot (file_of bytes) world.height it.root) is.same
+        (subst (λ n. IsRoot (file_of d.view) n it.root) is.level is.holds.0.sound))

@@ -1,10 +1,9 @@
 use crate::random::Random;
 use std::time::Instant;
-use store::Store;
 
 /// Fills a real file, opens it again, and says how long each part took.
 pub fn run(path: &str, entries: u64) {
-    let mut store = Store::open_file(path).unwrap();
+    let mut store = store::open(path).unwrap();
     println!("opened, with {} entries", store.len());
 
     let mut random = Random::new(1);
@@ -27,7 +26,7 @@ pub fn run(path: &str, entries: u64) {
 
     drop(store);
     let started = Instant::now();
-    let mut store = Store::open_file(path).unwrap();
+    let store = store::open(path).unwrap();
     println!("opened again, with {} entries: {:?}", store.len(), started.elapsed());
 
     let mut random = Random::new(1);
@@ -36,8 +35,8 @@ pub fn run(path: &str, entries: u64) {
         assert!(store.get(&key(random.next())).unwrap().is_some());
     }
     println!("{entries} gets: {:?}", started.elapsed());
-    let (pages, free) = store.pages();
-    println!("{pages} pages, {free} of them free");
+    let free = store.state.placer.free.len();
+    println!("{} pages, {free} of them free", store.state.tree.pages);
 }
 
 fn key(number: u64) -> [u8; 8] {

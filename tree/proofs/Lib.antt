@@ -22,7 +22,7 @@ from Rattle.tree.crate.proofs.Removing use
     remove-size, size-fits, taken-back, taken-gone, taken-settled, taken-sound, two-mates, two-settle
 from Rattle.tree.crate.proofs.Around use each-at, routed-lookup
 from Rattle.tree.crate.proofs.Counting use
-    branch-uses, closed-uses, kid_uses, leaf-uses, merged-uses, one-height, parted-uses, refilled-uses, total-cut
+    branch-uses, closed-uses, count-last, kid_uses, leaf-uses, merged-uses, one-height, parted-uses, refilled-uses, total-cut
 from Rattle.tree.crate.proofs.Filling use
     branch-entries, branch-is, cut-branch, cut-leaf, fill-emptied, fill-inserts, fill-size, filled, filled-count, grown
 from Rattle.tree.crate.proofs.Splice use
@@ -30,10 +30,11 @@ from Rattle.tree.crate.proofs.Splice use
 from Rattle.tree.types use Leaf, Loaded, Stored, nodes-Child as Child, nodes-Node as Node
 from Rattle.tree.crate.proofs.Shapes use in-copy, make_branch, branch-sound, leaf-sound, pred
 from Rattle.tree.specs.Tree use
-    left_uses, more_uses, own_page, root_uses, total, under, uses,
+    count, left_uses, more_uses, own_page, root_uses, total, under, uses,
     AreKids, AreMates, Children, Counts, CountsDown, IsLowerRoot, Leaves, Lessened, Settled, bounded, node_size, without, Entries, Holds, IsNewRoot, IsSound, child_sizes, entries_of, entry_sizes, extra, fill,
     gather, inside, node_of, root_entries, File, IsRoot, Refilled, scanned, single, Short, TakenAt
 from Rattle.tree.crate.needs use
+    nodes-take_child-returns-clause-takes-goal,
     nodes-put_root-returns-clause-balances-goal,
     nodes-grow-returns-else-more-clause-uses-goal,
     nodes-grow-returns-clause-uses-goal,
@@ -272,13 +273,13 @@ nodes-get_leaf-in_bounds-entries known =
 
 pub nodes-get_branch-get_child-requires {𝓁} : nodes-get_branch-get_child-requires-goal {𝓁}
 nodes-get_branch-get_child-requires generics ghosts known =
-    let file = generics.P-Pages.file known.args.pages.old in
+    let file = generics.P-Pages.file known.args.pages.now in
     each-at (λ child. IsSound file ghosts.height (node_of file child)) known.args.children.now known.route.result
       known.requires.each known.element-children.is
 
 pub nodes-get_branch-returns-clause-finds {𝓁} : nodes-get_branch-returns-clause-finds-goal {𝓁}
 nodes-get_branch-returns-clause-finds generics ghosts known value is =
-    let file = generics.P-Pages.file known.args.pages.old in
+    let file = generics.P-Pages.file known.args.pages.now in
     let floors : suc known.route.result ≡ floor known.args.key.now known.args.children.now = grind in
     known.get_child.ensures.finds value is
     ∙ sym (routed-lookup (inside file ghosts.height) (λ child. IsSound file ghosts.height (node_of file child))
@@ -286,14 +287,14 @@ nodes-get_branch-returns-clause-finds generics ghosts known value is =
 
 pub nodes-get_under-get_branch-requires {𝓁} : nodes-get_under-get_branch-requires-goal {𝓁}
 nodes-get_under-get_branch-requires generics ghosts known =
-    let file = generics.P-Pages.file known.args.pages.old in
+    let file = generics.P-Pages.file known.args.pages.now in
     let children = known.in-Branch.field-0 in
     subst (AreKids file (pred ghosts.height)) (sym known.deref-in-Branch.ensures.value)
       (branch-sound file ghosts.height known.args.node.now children known.in-Branch.is known.requires).1
 
 pub nodes-get_under-returns-clause-finds {𝓁} : nodes-get_under-returns-clause-finds-goal {𝓁}
 nodes-get_under-returns-clause-finds generics ghosts known value is =
-    let file = generics.P-Pages.file known.args.pages.old in
+    let file = generics.P-Pages.file known.args.pages.now in
     elim known.match-node.branch [
       | inl way ↦
         let whole = (leaf-sound file ghosts.height known.args.node.now way.in-Leaf.field-0 way.in-Leaf.is known.requires).3 in
@@ -475,7 +476,7 @@ pub nodes-put_child-put_under-halves-requires-clause-sound {𝓁} :
 nodes-put_child-put_under-halves-requires-clause-sound generics ghosts known =
     let file = ghosts.file in
     let (child, is, node-is, _) =
-      taken file (generics.P-Pages.file known.args.pages.old) known.args.children.old known.borrow-take_at-2.new
+      taken file (generics.P-Pages.file known.args.pages.now) known.args.children.old known.borrow-take_at-2.new
         known.route-at.result known.in_ok-child.field-0 known.requires.same
         (known.take_at-child.ensures.reads known.in_ok-child.field-0 known.in_ok-child.is) in
     subst (IsSound file ghosts.height) (sym node-is)
@@ -520,7 +521,7 @@ nodes-put_child-returns-clause-puts generics ghosts known is_new is =
     subst (λ it. Refilled ghosts.file ghosts.height key value it children known.args.children.new) same
       (refilled ghosts.file ghosts.height children known.borrow-take_at-2.new known.args.children.new known.route-at.result
         key value done.1 known.in_ok-child.field-0 done.0.0 done.0.1 known.requires.sound floors
-        (taken ghosts.file (generics.P-Pages.file known.args.pages.old) children known.borrow-take_at-2.new
+        (taken ghosts.file (generics.P-Pages.file known.args.pages.now) children known.borrow-take_at-2.new
           known.route-at.result known.in_ok-child.field-0 known.requires.same
           (known.take_at-child.ensures.reads known.in_ok-child.field-0 known.in_ok-child.is))
         (known.put_under-halves.ensures.puts done known.in_ok-halves.is)
@@ -727,13 +728,13 @@ scanning-scan_branch-loop-at-init generics ghosts known =
     let at = known.route-at.result in
     let floors : suc at ≡ floor known.args.from.now children = omega only (known.route-at.ensures.value) in
     let (child, is) = entry-at children at known.route-at.ensures.bounded in
-    (known.requires.room, known.requires.same, refl,
+    (known.requires.room,
       scan-starts (inside ghosts.file ghosts.height) (λ child. IsSound ghosts.file ghosts.height (node_of ghosts.file child))
         known.args.from.now known.args.limit at known.args.found.old children known.requires.sound is floors)
 
 pub scanning-scan_branch-scan_child-requires-clause-same {𝓁} :
     scanning-scan_branch-scan_child-requires-clause-same-goal {𝓁}
-scanning-scan_branch-scan_child-requires-clause-same generics ghosts known = known.loop-at.invariant.1
+scanning-scan_branch-scan_child-requires-clause-same generics ghosts known = known.requires.same
 
 pub scanning-scan_branch-scan_child-requires-clause-sound {𝓁} :
     scanning-scan_branch-scan_child-requires-clause-sound-goal {𝓁}
@@ -749,16 +750,15 @@ scanning-scan_branch-loop-at-preserved generics ghosts known =
     let within = inside ghosts.file ghosts.height in
     let at = known.loop-at.at in
     let found = known.loop-at.found in
-    let new = known.borrow-scan_child-then-len-limit.new in
+    let new = known.borrow-scan_child.new in
     let adds : new ≡ scanned from limit found (within known.element-children.value.1) =
       known.scan_child.ensures.scans known.in_ok-scan_child.field-0 known.in_ok-scan_child.is in
     let next : known.at.result ≡ suc at = omega only (known.at.is) in
     (subst (λ it. length it ≤ limit) (sym adds)
         (take-short limit (found ++ since from (within known.element-children.value.1))),
-      known.scan_child.ensures.keeps, known.scan_child.ensures.untaken ∙ known.loop-at.invariant.2,
       ap (λ n. scanned from limit new (gather within (drop n children))) next
       ∙ scan-child within from limit at found new children known.element-children.is adds
-      ∙ known.loop-at.invariant.3)
+      ∙ known.loop-at.invariant.1)
 
 pub scanning-scan_branch-returns-clause-scans {𝓁} : scanning-scan_branch-returns-clause-scans-goal {𝓁}
 scanning-scan_branch-returns-clause-scans generics ghosts known _ _ =
@@ -773,7 +773,7 @@ scanning-scan_branch-returns-clause-scans generics ghosts known _ _ =
     known.end-found
     ∙ sym (scan-ends known.args.limit known.loop-at.at found children
         (λ it. since known.args.from.now (gather within it)) refl known.loop-at.invariant.0 ends)
-    ∙ known.loop-at.invariant.3
+    ∙ known.loop-at.invariant.1
 
 -- ---- Removing from the tree
 
@@ -912,7 +912,7 @@ pub removing-remove_child-remove_under-left-requires-clause-sound {𝓁} :
 removing-remove_child-remove_under-left-requires-clause-sound generics ghosts known =
     taken-sound ghosts.file ghosts.height known.args.children.old known.borrow-take_at-2.new known.route-at.result
       known.in_ok-child.field-0 known.requires.sound
-      (taken ghosts.file (generics.P-Pages.file known.args.pages.old) known.args.children.old known.borrow-take_at-2.new
+      (taken ghosts.file (generics.P-Pages.file known.args.pages.now) known.args.children.old known.borrow-take_at-2.new
         known.route-at.result known.in_ok-child.field-0 known.requires.same
         (known.take_at-child.ensures.reads known.in_ok-child.field-0 known.in_ok-child.is))
 
@@ -924,7 +924,7 @@ removing-remove_child-put_back-requires-clause-sound generics ghosts known other
     let floors : suc known.route-at.result ≡ floor known.args.key.now children = grind in
     (taken-back file ghosts.height children known.borrow-take_at-2.new known.route-at.result known.args.key.now
       known.in_ok-child.field-0 known.in-Some.field-0 known.requires.sound floors
-      (taken file (generics.P-Pages.file known.args.pages.old) children known.borrow-take_at-2.new known.route-at.result
+      (taken file (generics.P-Pages.file known.args.pages.now) children known.borrow-take_at-2.new known.route-at.result
         known.in_ok-child.field-0 known.requires.same
         (known.take_at-child.ensures.reads known.in_ok-child.field-0 known.in_ok-child.is))
       (subst (Leaves file ghosts.height (remove known.args.key.now (entries_of file ghosts.height known.in_ok-child.field-0)))
@@ -942,7 +942,7 @@ removing-remove_child-returns-clause-removes generics ghosts known was_there is 
     let left = known.in_ok-left.field-0 in
     let floors : suc at ≡ floor key children = grind in
     let took : TakenAt file children at node known.borrow-take_at-2.new =
-      taken file (generics.P-Pages.file known.args.pages.old) children known.borrow-take_at-2.new at node known.requires.same
+      taken file (generics.P-Pages.file known.args.pages.now) children known.borrow-take_at-2.new at node known.requires.same
         (known.take_at-child.ensures.reads node known.in_ok-child.is) in
     let removes = known.remove_under-left.ensures.removes left known.in_ok-left.is in
     let counts = known.remove_under-left.ensures.counts left known.in_ok-left.is in
@@ -1038,8 +1038,8 @@ removing-join_two-merge-requires generics ghosts known =
       ∙ ap (λ n. take (suc at) children ++ drop n children) after-is in
     let took : TakenAt file (parted at children) at one known.borrow-take_at-2.new =
       subst (λ it. TakenAt file it at one known.borrow-take_at-2.new) removed
-        (taken file (generics.P-Pages.file known.borrow-take_child.new) known.borrow-remove.new known.borrow-take_at-2.new
-          at one (known.take_child-right.ensures.keeps ∙ known.requires.same)
+        (taken file (generics.P-Pages.file known.args.pages.now) known.borrow-remove.new known.borrow-take_at-2.new
+          at one known.requires.same
           (known.take_at-left.ensures.reads one known.in_ok-left.is)) in
     let other-is : other ≡ node_of file right.1 =
       known.take_child-right.ensures.reads other known.in_ok-right.is
@@ -1065,8 +1065,8 @@ removing-join_two-returns-clause-settles generics ghosts known _ _ =
       ∙ ap (λ n. take (suc at) children ++ drop n children) after-is in
     let took : TakenAt file (parted at children) at one known.borrow-take_at-2.new =
       subst (λ it. TakenAt file it at one known.borrow-take_at-2.new) removed
-        (taken file (generics.P-Pages.file known.borrow-take_child.new) known.borrow-remove.new known.borrow-take_at-2.new
-          at one (known.take_child-right.ensures.keeps ∙ known.requires.same)
+        (taken file (generics.P-Pages.file known.args.pages.now) known.borrow-remove.new known.borrow-take_at-2.new
+          at one known.requires.same
           (known.take_at-left.ensures.reads one known.in_ok-left.is)) in
     let other-is : other ≡ node_of file right.1 =
       known.take_child-right.ensures.reads other known.in_ok-right.is
@@ -1156,6 +1156,20 @@ removing-merge-returns-clause-joins ghosts known =
 
 -- ---- Counting pages
 
+pub nodes-take_child-returns-clause-takes {𝓁} : nodes-take_child-returns-clause-takes-goal {𝓁}
+nodes-take_child-returns-clause-takes generics known _ _ p =
+    elim known.match-child.branch [
+      | inl way ↦
+        let own = ap (λ it. own_page it p) way.in-Stored.is in
+        let pushed = ap (λ it. count it p) way.push.ensures.value in
+        let last = count-last known.args.replaced.old way.in-Stored.field-0 p in
+        omega only (own, pushed, last)
+      | inr way ↦
+        let own = ap (λ it. own_page it p) way.in-Loaded.is in
+        let same = ap (λ it. count it p) way.end-replaced in
+        omega only (own, same)
+    ]
+
 pub nodes-put_root-returns-clause-balances {𝓁} : nodes-put_root-returns-clause-balances-goal {𝓁}
 nodes-put_root-returns-clause-balances generics ghosts known done is now sound p =
     let file = ghosts.file in
@@ -1229,7 +1243,7 @@ nodes-put_under-returns-clause-balances generics ghosts known done is p =
         let its = ap (λ (it : (Node × Option (Key × Node)) × Bool). under file 0 it.0.0 p + more_uses file 0 it.0.1 p) same in
         let up = ap new zero-is in
         let old = ap (λ it. under file height it p) way.in-Leaf.is ∙ leaf-uses file height entries p in
-        let still = ap (λ it. generics.P-Pages.taken it p) way.end-pages in
+        let still = ap (λ it. count it p) way.end-replaced in
         omega only (none, its, up, old, still)
       | inr way ↦
         let children = way.in-Branch.field-0 in
@@ -1248,12 +1262,11 @@ nodes-put_child-returns-clause-balances generics ghosts known _ _ p =
     let children = known.args.children.old in
     let node = known.in_ok-child.field-0 in
     let done = known.in_ok-halves.field-0 in
-    let count = generics.P-Pages.taken in
     let took : TakenAt file children known.route-at.result node known.borrow-take_at-2.new =
-      taken file (generics.P-Pages.file known.args.pages.old) children known.borrow-take_at-2.new known.route-at.result node
+      taken file (generics.P-Pages.file known.args.pages.now) children known.borrow-take_at-2.new known.route-at.result node
         known.requires.same (known.take_at-child.ensures.reads node known.in_ok-child.is) in
     let refilled = refilled-uses file height known.route-at.result children known.borrow-take_at-2.new
-      known.args.children.new node done.0.0 done.0.1 p (count known.args.pages.old p) (count known.borrow-take_at.new p) took
+      known.args.children.new node done.0.0 done.0.1 p (count known.args.replaced.old p) (count known.borrow-take_at.new p) took
       known.fill.ensures.value (λ child there. known.take_at-child.ensures.takes node known.in_ok-child.is child there p) in
     let balance = known.put_under-halves.ensures.balances done known.in_ok-halves.is p in
     omega only (refilled, balance)
@@ -1361,7 +1374,7 @@ removing-remove_under-returns-clause-balances generics ghosts known done is p =
         let its = ap (λ it. left_uses file 0 it p) same in
         let up = ap (λ n. left_uses file n done.0 p) zero-is in
         let old = ap (λ it. under file height it p) way.in-Leaf.is ∙ leaf-uses file height entries p in
-        let still = ap (λ it. generics.P-Pages.taken it p) way.end-pages in
+        let still = ap (λ it. count it p) way.end-replaced in
         omega only (none, its, up, old, still)
       | inr way ↦
         let children = way.in-Branch.field-0 in
@@ -1400,9 +1413,8 @@ removing-remove_child-returns-clause-balances generics ghosts known _ _ p =
     let at = known.route-at.result in
     let node = known.in_ok-child.field-0 in
     let out = known.in_ok-left.field-0 in
-    let count = generics.P-Pages.taken in
     let took : TakenAt file children at node known.borrow-take_at-2.new =
-      taken file (generics.P-Pages.file known.args.pages.old) children known.borrow-take_at-2.new at node known.requires.same
+      taken file (generics.P-Pages.file known.args.pages.now) children known.borrow-take_at-2.new at node known.requires.same
         (known.take_at-child.ensures.reads node known.in_ok-child.is) in
     let takes = λ (child : Key × Child) (there : get_elem? children at ≡ Some child).
       known.take_at-child.ensures.takes node known.in_ok-child.is child there p in
@@ -1410,12 +1422,12 @@ removing-remove_child-returns-clause-balances generics ghosts known _ _ p =
     elim known.match-left.branch [
       | inl way ↦
         let (child, is, node-is, left-is) = took in
-        let closed = closed-uses file height at children known.borrow-take_at-2.new node p (count known.args.pages.old p)
+        let closed = closed-uses file height at children known.borrow-take_at-2.new node p (count known.args.replaced.old p)
           (count known.borrow-take_at.new p) took takes
           (ap (without at) left-is ∙ without-emptied children at (child.0, Stored 0)) in
         let new = ap (λ it. kid_uses file height it p) way.close.ensures.value in
         let gone = ap (λ it. left_uses file height it p) way.in-None.is in
-        let same-pages = ap (λ it. count it p) way.end-pages in
+        let same-pages = ap (λ it. count it p) way.end-replaced in
         omega only (closed, new, gone, balance, same-pages)
       | inr way ↦
         let (child, is, node-is, left-is) = took in
@@ -1424,7 +1436,7 @@ removing-remove_child-returns-clause-balances generics ghosts known _ _ p =
         let there : get_elem? known.borrow-take_at-2.new at ≡ Some emptied =
           ap (λ it. get_elem? it at) left-is ∙ at_set_same children at emptied (at_bound children at is) in
         let refilled = refilled-uses file height at children known.borrow-take_at-2.new
-          (fill known.borrow-take_at-2.new at child.0 kept None) node kept None p (count known.args.pages.old p)
+          (fill known.borrow-take_at-2.new at child.0 kept None) node kept None p (count known.args.replaced.old p)
           (count known.borrow-take_at.new p) took
           (λ other here. let same : emptied ≡ other = grind only (there, here) in
             ap (λ (it : Key × Child). fill known.borrow-take_at-2.new at it.0 kept None) same) takes in
@@ -1442,7 +1454,6 @@ removing-join_two-returns-clause-balances generics ghosts known _ _ p =
     let right = known.remove-first.result in
     let one = known.in_ok-left.field-0 in
     let other = known.in_ok-right.field-0 in
-    let count = generics.P-Pages.taken in
     let within : at < length children = omega only (known.requires.within) in
     let next-is : at + 1 ≡ suc at = omega in
     let after-is : suc at + 1 ≡ suc (suc at) = omega in
@@ -1452,8 +1463,8 @@ removing-join_two-returns-clause-balances generics ghosts known _ _ p =
       known.remove-first.ensures.rest ∙ ap (λ n. take n children ++ drop (n + 1) children) next-is
       ∙ ap (λ n. take (suc at) children ++ drop n children) after-is in
     let took : TakenAt file known.borrow-remove.new at one known.borrow-take_at-2.new =
-      taken file (generics.P-Pages.file known.borrow-take_child.new) known.borrow-remove.new known.borrow-take_at-2.new at one
-        (known.take_child-right.ensures.keeps ∙ known.requires.same)
+      taken file (generics.P-Pages.file known.args.pages.now) known.borrow-remove.new known.borrow-take_at-2.new at one
+        known.requires.same
         (known.take_at-left.ensures.reads one known.in_ok-left.is) in
     let (left, there, _, _) = took in
     let is : get_elem? children at ≡ Some left =
@@ -1461,7 +1472,7 @@ removing-join_two-returns-clause-balances generics ghosts known _ _ p =
     let other-is : other ≡ node_of file right.1 =
       known.take_child-right.ensures.reads other known.in_ok-right.is ∙ ap (λ it. node_of it right.1) known.requires.same in
     let refilled = refilled-uses file height at known.borrow-remove.new known.borrow-take_at-2.new known.args.children.new one
-      known.merge.result None p (count known.borrow-take_child.new p) (count known.args.pages.new p) took
+      known.merge.result None p (count known.borrow-take_child.new p) (count known.args.replaced.new p) took
       known.fill.ensures.value (λ child here. known.take_at-left.ensures.takes one known.in_ok-left.is child here p) in
     let parts = ap (λ it. kid_uses file height it p) removed in
     let apart = parted-uses file height at children left right p is next in

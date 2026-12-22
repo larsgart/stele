@@ -5,7 +5,10 @@ rattle_binary(
     o3 = True,
     proved = False,
     deps = [
+        "//commit",
+        "//engine",
         "//store",
+        "//tree",
         "@rattle//library/std",
     ],
 )

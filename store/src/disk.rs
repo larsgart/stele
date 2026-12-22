@@ -1,9 +1,23 @@
 //! Where the bytes are kept.
 
-use crate::{Error, Result};
 use commit::Disk;
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
+
+#[derive(Debug)]
+pub enum FileError {
+    Io(io::Error),
+    /// Another program has the file open, or this one has it open twice.
+    Locked,
+}
+
+impl From<io::Error> for FileError {
+    fn from(error: io::Error) -> FileError {
+        FileError::Io(error)
+    }
+}
+
+type Result<T> = std::result::Result<T, FileError>;
 
 pub struct FileDisk {
     file: File,
@@ -59,7 +73,7 @@ fn open_if_there(path: &str) -> Result<Option<File>> {
 fn lock(file: &File) -> Result<()> {
     match file.try_lock() {
         Ok(()) => Ok(()),
-        Err(TryLockError::WouldBlock) => Err(Error::Locked),
+        Err(TryLockError::WouldBlock) => Err(FileError::Locked),
         Err(TryLockError::Error(error)) => Err(error.into()),
     }
 }
@@ -73,11 +87,11 @@ fn folder_of(path: &str) -> &str {
 }
 
 impl Disk for FileDisk {
-    type Error = Error;
+    type Error = FileError;
 
-    fn read(&mut self, offset: usize, buffer: &mut [u8]) -> Result<()> {
-        self.file.seek(SeekFrom::Start(offset as u64))?;
-        self.file.read_exact(buffer)?;
+    fn read(&self, offset: usize, buffer: &mut [u8]) -> Result<()> {
+        (&self.file).seek(SeekFrom::Start(offset as u64))?;
+        (&self.file).read_exact(buffer)?;
         Ok(())
     }
 

@@ -3,7 +3,7 @@
 use std::env;
 use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
-use store::{Error, FileDisk, Store};
+use store::{Error, FileDisk, FileError, Store};
 
 const USAGE: &str = "usage:
   stele FILE get KEY              print the key's value
@@ -60,7 +60,7 @@ fn run(words: &[&str]) -> Result<bool, String> {
 }
 
 fn open(path: &str) -> Result<Store<FileDisk>, String> {
-    Store::open_file(path).map_err(explain)
+    store::open(path).map_err(explain)
 }
 
 fn scan(path: &str, from: &str, limit: usize) -> Result<bool, String> {
@@ -93,11 +93,11 @@ fn print(parts: &[&[u8]]) -> Result<(), String> {
 
 fn explain(error: Error) -> String {
     match error {
-        Error::Io(error) => error.to_string(),
+        Error::Disk(FileError::Io(error)) => error.to_string(),
         Error::Corrupt(what) => format!("the file is damaged, or no store: {what}"),
         Error::TooLarge => "a key may have 512 bytes, and a value 1,024".to_string(),
         Error::Full => "the file is full".to_string(),
-        Error::Locked => "another program has the store open".to_string(),
+        Error::Disk(FileError::Locked) => "another program has the store open".to_string(),
         Error::Broken => "a commit failed. Open the store again".to_string(),
     }
 }

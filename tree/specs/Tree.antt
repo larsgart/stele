@@ -246,6 +246,11 @@ IsLowerRoot file height entries root =
 abbrev pub hit : ℕ → ℕ → ℕ
 hit page p = cond (eqb page p) 1 0
 
+-- How often it is on this list.
+abbrev pub count : List ℕ → ℕ → ℕ
+count [] _ = 0
+count (page ∷ rest) p = hit page p + count rest p
+
 abbrev pub own_page : Child → ℕ → ℕ
 own_page (Stored page) p = hit page p
 own_page (Loaded _) _ = 0

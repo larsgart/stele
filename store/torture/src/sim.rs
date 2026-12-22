@@ -3,7 +3,7 @@
 
 use crate::random::Random;
 use std::io;
-use store::{Disk, Error, Result};
+use commit::Disk;
 
 struct Write {
     offset: usize,
@@ -103,30 +103,30 @@ fn put(disk: &mut Vec<u8>, offset: usize, bytes: &[u8]) {
     disk[offset..offset + bytes.len()].copy_from_slice(bytes);
 }
 
-fn stopped() -> Error {
-    Error::Io(io::Error::from(io::ErrorKind::Other))
+fn stopped() -> io::Error {
+    io::Error::from(io::ErrorKind::Other)
 }
 
 impl Disk for SimDisk {
-    type Error = Error;
+    type Error = io::Error;
 
-    fn read(&mut self, offset: usize, buffer: &mut [u8]) -> Result<()> {
+    fn read(&self, offset: usize, buffer: &mut [u8]) -> io::Result<()> {
         if self.view.len() < offset + buffer.len() {
-            return Err(Error::Io(io::Error::from(io::ErrorKind::UnexpectedEof)));
+            return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
         }
         let end = offset + buffer.len();
         buffer.copy_from_slice(&self.view[offset..end]);
         Ok(())
     }
 
-    fn write(&mut self, offset: usize, bytes: &[u8]) -> Result<()> {
+    fn write(&mut self, offset: usize, bytes: &[u8]) -> io::Result<()> {
         // One that is cut off is done all the same, and a crash may keep any part of it.
         put(&mut self.view, offset, bytes);
         self.unsynced.push(Write { offset, bytes: bytes.to_vec() });
         if self.count_call() || self.fails_sync { Ok(()) } else { Err(stopped()) }
     }
 
-    fn sync(&mut self) -> Result<()> {
+    fn sync(&mut self) -> io::Result<()> {
         if self.count_call() {
             self.durable = self.view.clone();
             self.unsynced.clear();

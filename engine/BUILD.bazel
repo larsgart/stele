@@ -1,6 +1,6 @@
 load("@rattle//bazel:rules.bzl", "rattle_library")
 
-# Proved: changed nodes go to free pages, and the tree keeps its entries there.
+# Proved: the store, on any disk that keeps the contracts of //commit.
 rattle_library(
     name = "engine",
     visibility = ["//visibility:public"],

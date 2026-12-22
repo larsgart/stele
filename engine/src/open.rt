@@ -1,0 +1,267 @@
+//! Opening a file: reading its description, and walking the tree to find the pages that are free.
+
+use crate::store::{Error, Nodes, State, Store, child_of, describe};
+use crate::{LIMIT, Placer, Tree};
+use commit::Disk;
+use tree::{Child, Node, PAGE, Pages, is_less};
+
+/// Writes an empty store. It still has to be synced.
+pub fn format<D: Disk>(disk: &mut D) -> Result<(), D::Error>
+    requires works { (D-Disk.state disk.old).works ≡ true }
+    requires free { (after : _) → D-Disk.allows disk.old after }
+    ensures {
+        (it : _) → result ≡ Ok it
+        → ((D-Disk.state disk.new).works ≡ true) × specs.stores.Stores (D-Disk.state disk.new).view []
+    }
+{
+    let page = describe(&Tree { root: 0, pages: 3, entries: 0 });
+    disk.write(0, &[0])?;
+    disk.write(PAGE, &page)?;
+    disk.write(2 * PAGE, &page)
+}
+
+impl<D: Disk + Drop> Store<D> {
+    /// Opens the store that this file has.
+    pub fn open(mut disk: D) -> Result<Store<D>, Error<D::Error>>
+        ghost bytes: { specs.disk.Bytes }
+        ghost entries: { specs.tree.Entries }
+        ghost is: { specs.stores.Stores bytes entries }
+        requires works { (D-Disk.state disk).works ≡ true }
+        requires same { (D-Disk.state disk).view ≡ bytes }
+        ensures opens {
+            (store : _) → result ≡ Ok store
+            → (store.broken ≡ false)
+              × specs.stores.Holds (D-Disk.state store.nodes.disk) store.state entries entries
+        }
+        ensures allows {
+            (store : _) → result ≡ Ok store → (after : _) → D-Disk.allows disk after → D-Disk.allows store.nodes.disk after
+        }
+    {
+        // A run that was killed may have switched the selector, and not have synced it.
+        if let Err(error) = disk.sync() {
+            return Err(Error::Disk(error));
+        }
+        let mut first = vec![0; 1];
+        if let Err(error) = disk.read(0, &mut first) {
+            return Err(Error::Disk(error));
+        }
+        let selector = first[0] != 0;
+        let mut page = vec![0; PAGE];
+        if let Err(error) = disk.read(if selector { 2 * PAGE } else { PAGE }, &mut page) {
+            return Err(Error::Disk(error));
+        }
+        let Some(tree) = read_description(&page) else {
+            return Err(Error::Corrupt("the file is no store"));
+        };
+        let nodes = Nodes { disk };
+        let free = find_free(&nodes, &tree)?;
+        let state = State {
+            selector,
+            tree,
+            root: child_of(&tree),
+            placer: Placer { free, pages: tree.pages, written: Vec::new() },
+            replaced: Vec::new(),
+            entries: tree.entries,
+            changed: false,
+        };
+        Ok(Store { nodes, state, broken: false })
+    }
+}
+
+fn read_description(page: &[u8]) -> Option<Tree>
+    ensures { (tree : _) → result ≡ Some tree → specs.stores.Describes page.now tree }
+{
+    let [115, 116, 101, 108, 101, 0, 0, 1, rest @ ..] = page else {
+        return None;
+    };
+    let (root, rest) = codec::take_page(rest)?;
+    let (pages, rest) = codec::take_page(rest)?;
+    let (entries, _) = codec::take_page(rest)?;
+    Some(Tree { root, pages, entries })
+}
+
+/// Walks the tree, checks it, and returns the pages that it doesn't use.
+pub fn find_free<D: Disk>(nodes: &Nodes<D>, tree: &Tree) -> Result<Vec<u64>, Error<D::Error>>
+    ghost file: { specs.tree.File }
+    ghost height: { ℕ }
+    requires same { specs.bytes.file_of (D-Disk.state nodes.now.disk).view ≡ file }
+    requires sound { specs.tree.IsRoot file height (specs.stores.root_of tree.now) }
+    requires once {
+        (p : ℕ)
+        → specs.tree.root_uses file height (specs.stores.root_of tree.now) p + specs.stores.past tree.now.pages p
+          ≤ specs.stores.is_node p
+    }
+    ensures {
+        (free : _) → result ≡ Ok free → (p : ℕ)
+        → specs.tree.root_uses file height (specs.stores.root_of tree.now) p
+            + (specs.tree.count free p + specs.stores.past tree.now.pages p)
+          ≡ specs.stores.is_node p
+    }
+{
+    if tree.pages >= LIMIT {
+        return Err(Error::Corrupt("the file is too long"));
+    }
+    let mut used = vec![false; tree.pages as usize];
+    let mut seen = Seen { entries: 0, leaf_depth: None };
+    if tree.root != 0 {
+        walk(nodes, tree.root, None, None, 0, &mut used, &mut seen)?;
+    }
+    if seen.entries != tree.entries {
+        return Err(Error::Corrupt("the count of entries is wrong"));
+    }
+    Ok(unmarked(&used))
+}
+
+/// What a walk has met.
+#[derive(Drop)]
+struct Seen {
+    entries: u64,
+    leaf_depth: Option<usize>,
+}
+
+/// Marks this page and all under it, once each.
+fn walk<D: Disk>(
+    nodes: &Nodes<D>,
+    page: u64,
+    low: Option<&[u8]>,
+    high: Option<&[u8]>,
+    depth: usize,
+    used: &mut Vec<bool>,
+    seen: &mut Seen,
+) -> Result<(), Error<D::Error>>
+    ghost file: { specs.tree.File }
+    ghost height: { ℕ }
+    requires same { specs.bytes.file_of (D-Disk.state nodes.now.disk).view ≡ file }
+    requires sound { specs.tree.IsSound file height (file page) }
+    ensures marks {
+        (it : _) → result ≡ Ok it → (p : ℕ)
+        → specs.stores.marked used.new p
+          ≡ specs.stores.marked used.old p + (specs.tree.hit page p + specs.tree.under file height (file page) p)
+    }
+    ensures keeps { length used.new ≡ length used.old }
+{
+    let at = page as usize;
+    if at >= used.len() {
+        return Err(Error::Corrupt("a page lies outside the file"));
+    }
+    if used[at] {
+        return Err(Error::Corrupt("a page has two parents"));
+    }
+    used[at] = true;
+    let node = nodes.load(page)?;
+    match &node {
+        Node::Leaf(own) => match check_leaf(own, low, high, depth, seen) {
+            Some(problem) => Err(Error::Corrupt(problem)),
+            None => Ok(()),
+        },
+        Node::Branch(children) => walk_all(nodes, children, low, high, depth, used, seen),
+    }
+}
+
+fn walk_all<D: Disk>(
+    nodes: &Nodes<D>,
+    children: &[(Vec<u8>, Child)],
+    low: Option<&[u8]>,
+    high: Option<&[u8]>,
+    depth: usize,
+    used: &mut Vec<bool>,
+    seen: &mut Seen,
+) -> Result<(), Error<D::Error>>
+    ghost file: { specs.tree.File }
+    ghost height: { ℕ }
+    requires same { specs.bytes.file_of (D-Disk.state nodes.now.disk).view ≡ file }
+    requires sound {
+        specs.tree.Each (λ child. specs.tree.IsSound file height (specs.tree.node_of file child)) children.now
+    }
+    ensures marks {
+        (it : _) → result ≡ Ok it → (p : ℕ)
+        → specs.stores.marked used.new p
+          ≡ specs.stores.marked used.old p + specs.tree.total (λ child. specs.tree.uses file height child p) children.now
+    }
+    ensures keeps { length used.new ≡ length used.old }
+{
+    let Some(below) = depth.checked_add(1) else {
+        return Err(Error::Corrupt("the tree is too deep"));
+    };
+    let mut at = 0;
+    while at < children.len() {
+        let key = children[at].0.as_slice();
+        if at == 0 && !key.is_empty() {
+            return Err(Error::Corrupt("a branch's first key isn't empty"));
+        }
+        let from = if at == 0 { low } else { Some(key) };
+        let to = if at + 1 < children.len() { Some(children[at + 1].0.as_slice()) } else { high };
+        if let (Some(from), Some(to)) = (from, to) {
+            if !is_less(from, to) {
+                return Err(Error::Corrupt("the keys are out of order"));
+            }
+        }
+        let Child::Stored(page) = &children[at].1 else {
+            return Err(Error::Corrupt("a page has no number"));
+        };
+        walk(nodes, *page, from, to, below, used, seen)?;
+        at += 1;
+    }
+    Ok(())
+}
+
+/// Returns what is wrong with a leaf, if anything.
+fn check_leaf(
+    own: &[(Vec<u8>, Vec<u8>)],
+    low: Option<&[u8]>,
+    high: Option<&[u8]>,
+    depth: usize,
+    seen: &mut Seen,
+) -> Option<&'static str> {
+    if own.is_empty() {
+        return Some("a leaf is empty");
+    }
+    match seen.leaf_depth {
+        Some(other) => {
+            if other != depth {
+                return Some("two leaves differ in depth");
+            }
+        }
+        None => seen.leaf_depth = Some(depth),
+    }
+    let mut last: Option<&[u8]> = None;
+    for (key, _) in own {
+        let is_after = match (last, low) {
+            (Some(last), _) => is_less(last, key),
+            (None, Some(low)) => !is_less(key, low),
+            (None, None) => true,
+        };
+        let is_before = match high {
+            Some(high) => is_less(key, high),
+            None => true,
+        };
+        if !is_after || !is_before {
+            return Some("the keys are out of order");
+        }
+        last = Some(key);
+    }
+    let Some(entries) = seen.entries.checked_add(own.len() as u64) else {
+        return Some("it has too many entries");
+    };
+    seen.entries = entries;
+    None
+}
+
+/// The pages from 3 on that aren't marked, the lowest last.
+fn unmarked(used: &[bool]) -> Vec<u64>
+    ensures low { (p : ℕ) → p < 3 → specs.tree.count result p ≡ 0 }
+    ensures rest {
+        (p : ℕ) → 3 ≤ p
+        → specs.tree.count result p + specs.stores.marked used.now p + specs.stores.past (length used.now) p ≡ 1
+    }
+{
+    let mut free = Vec::new();
+    let mut page = used.len();
+    while page > 3 {
+        page -= 1;
+        if !used[page] {
+            free.push(page as u64);
+        }
+    }
+    free
+}

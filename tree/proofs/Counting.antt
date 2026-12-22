@@ -9,7 +9,7 @@ from Rattle.tree.specs.Map use Key, StartsEmpty
 from Rattle.tree.types use
     Branch, Leaf, Loaded, Stored, nodes-Child as Child, nodes-Node as Node, nodes-Node-Branch-pair-list-view as children_in
 from Rattle.tree.specs.Tree use
-    AreKids, Children, Each, Entries, File, IsBranch, IsSound, TakenAt, bounded, extra, fill, more_uses, node_of, own_page,
+    AreKids, Children, Each, Entries, File, IsBranch, IsSound, TakenAt, bounded, count, extra, fill, hit, more_uses, node_of, own_page,
     total, unbounded, under, uses, without
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
@@ -23,6 +23,10 @@ from std.List use append-nil, append_assoc, map
 from std.Path use ap, subst, sym, ◌∙◌
 
 ruleset default_tactic = (auto, append-nil, append_assoc)
+
+pub count-last : (list : List ℕ) (page p : ℕ) → count (list ++ page ∷ []) p ≡ hit page p + count list p
+count-last [] _ _ = refl
+count-last (own ∷ rest) page p = let more = count-last rest page p in omega only (more)
 
 abbrev pub kid_uses : File → ℕ → Children → ℕ → ℕ
 kid_uses file height children p = total (λ child. uses file height child p) children

@@ -1,0 +1,295 @@
+-- A commit takes an open store to one that has its new entries. A crash on the way leaves the old ones or the new.
+
+from Rattle.commit.specs.Disk use Bytes, Disk, read
+from Rattle.commit.specs.Layout use AreFit, Away, AwayFrom, IsSettled, OldOrNew, after_commit, flag, spare
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.engine.crate.proofs.Placing use count-append, unmoved
+from Rattle.engine.specs.Bytes use After, In, Once, committed, file_of, not-written, page_at, read-same
+from Rattle.engine.specs.Place use HasPages, IsFair, Moved, Placed, avail, count_written
+from Rattle.engine.specs.Stores use Describes, HasTree, IsOpen, Stores, freed, is_node, root_of
+from Rattle.engine.specs.Twins use Agree, same-child, same-node
+from Rattle.engine.types use Placer, Tree
+from Rattle.codec.specs.Layout use parse
+from Rattle.tree.specs.Tree use count, Entries, File, IsRoot, IsSound, entries_of, node_of, root_entries, root_uses, under, uses
+from Rattle.tree.types use Loaded, Stored, nodes-Child as Child
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set, take-append-drop, length-append,
+    take-set_of_le, drop-set_of_lt
+from std.List use append-nil, append_assoc, map
+from std.Path use ap, subst, sym, ◌∙◌
+
+ruleset default_tactic = (auto, append-nil, append_assoc)
+
+-- ---- A root depends only on the pages that it uses
+
+pub record SameRoot (file now : File) (height : ℕ) (root : Option Child) : Type 0 where
+  pub sound : IsRoot now height root
+  pub entries : root_entries now height root ≡ root_entries file height root
+  pub pages : (p : ℕ) → root_uses now height root p ≡ root_uses file height root p
+
+pub same-root :
+    (file now : File) (height : ℕ) (root : Option Child) → IsRoot file height root
+    → Agree file now (root_uses file height root) → SameRoot file now height root
+same-root _ _ _ None sound _ = record { sound = sound; entries = refl; pages = λ _. refl }
+same-root file now height (Some child) sound agree =
+    let is = same-child file now height child agree in
+    let same = same-node file now height (node_of file child) sound (λ p some. agree p (omega only (some))) in
+    record {
+      sound = subst (IsSound now height) (sym is) same.sound;
+      entries = ap (entries_of now height) is ∙ same.entries;
+      pages = λ p.
+        let level = ap (λ it. under now height it p) is in
+        let there = same.pages p in
+        omega only (level, there);
+    }
+
+node-far : (p : ℕ) → 1 ≤ is_node p → 3 ≤ p
+node-far p some = grind
+
+node-one : (p : ℕ) → is_node p ≤ 1
+node-one p = grind
+
+pub same-tree :
+    (file now : File) (tree : Tree) (entries : Entries) (has : HasTree file tree entries)
+    → ((page : ℕ) → 1 ≤ root_uses file has.height (root_of tree) page → now page ≡ file page) → HasTree now tree entries
+same-tree file now tree entries has agree =
+    let same = same-root file now has.height (root_of tree) has.sound agree in
+    record {
+      height = has.height;
+      sound = same.sound;
+      holds = same.entries ∙ has.holds;
+      counted = has.counted;
+      once = λ p. let is = same.pages p in let once = has.once p in omega only (is, once);
+    }
+
+-- ---- What a commit writes
+
+-- The new root, once the pages are written, has the entries of the old one.
+pub record NewRoot (file : File) (height : ℕ) (old new : Option Child) (before after : Placer) : Type 0 where
+  pub moved : Moved before after
+  pub sound : (now : File) → Agree file now (root_uses file height old) → HasPages now after.written → IsRoot now height new
+  pub entries :
+    (now : File) → Agree file now (root_uses file height old) → HasPages now after.written
+    → root_entries now height new ≡ root_entries file height old
+  pub pages :
+    (now : File) → Agree file now (root_uses file height old) → HasPages now after.written → (p : ℕ)
+    → root_uses now height new p + avail after p ≡ root_uses file height old p + avail before p
+
+pub no-root :
+    (file : File) (height : ℕ) (placer : Placer) → IsRoot file height None → IsFair placer
+    → NewRoot file height None None placer placer
+no-root _ _ placer sound fair = record {
+  moved = unmoved placer fair;
+  sound = λ _ _ _. sound;
+  entries = λ _ _ _. refl;
+  pages = λ _ _ _ _. refl;
+}
+
+pub some-root :
+    (file : File) (height : ℕ) (old new : Child) (before after : Placer) → Placed file height old new before after
+    → NewRoot file height (Some old) (Some new) before after
+some-root _ _ _ _ _ _ placed = record {
+  moved = placed.moved;
+  sound = λ now agree has. (placed.twin now agree has).sound;
+  entries = λ now agree has. (placed.twin now agree has).entries;
+  pages = λ now agree has. (placed.twin now agree has).pages;
+}
+
+pub open-fair :
+    (d : Disk) (selector : Bool) (tree : Tree) (root : Option Child) (placer : Placer) (replaced : List ℕ) (entries : ℕ)
+    (old now : Entries) → IsOpen d selector tree root placer replaced entries old now → IsFair placer
+open-fair d selector tree root placer replaced entries old now store = record {
+  nodes = λ p some. node-far p (let shared = store.shared p in omega only (some, shared));
+  fit = subst AreFit (sym store.unwritten) tt;
+}
+
+-- A commit from an open store: what its contract asks, but for the crash.
+pub record IsReady (file : File) (used : ℕ → ℕ) (before after : Placer) : Type 0 where
+  pub once : Once after.written
+  -- It writes no page that the committed tree uses.
+  pub apart : (p : ℕ) → 1 ≤ used p → count_written after.written p ≡ 0
+
+pub commit-ready :
+    (d : Disk) (selector : Bool) (tree : Tree) (root : Option Child) (placer after : Placer) (replaced : List ℕ)
+    (entries : ℕ) (old now : Entries) (store : IsOpen d selector tree root placer replaced entries old now)
+    → Moved placer after
+    → IsReady (file_of d.view) (root_uses (file_of d.view) store.has.height (root_of tree)) placer after
+commit-ready d selector tree root placer after replaced entries old now store moved =
+    let none = λ (p : ℕ). ap (λ it. count_written it p) store.unwritten in
+    record {
+      once = λ p.
+        let counts = moved.counts p in let before = none p in let shared = store.shared p in let one = node-one p in
+        omega only (counts, before, shared, one);
+      apart = λ p some.
+        let counts = moved.counts p in let before = none p in let shared = store.shared p in let one = node-one p in
+        omega only (counts, before, shared, one, some);
+    }
+
+-- ---- A crash that finds the old file
+
+low-away : (pages : List (ℕ × List ℕ)) (p : ℕ) → AreFit pages → p < 12288 → AwayFrom pages p
+low-away [] _ _ _ = tt
+low-away (page ∷ rest) p (far, _, _, fit) low = (inl (omega only (far, low)), low-away rest p fit low)
+
+other-spare :
+    (selector : Bool) (p : ℕ) → spare (not selector) ≤ p → p < spare (not selector) + 4096
+    → Away (spare selector) p × (p < 12288)
+other-spare false p low high = (inl (omega only (high)), omega only (high))
+other-spare true p low high = (inr (omega only (low)), omega only (high))
+
+spare-zero : (selector : Bool) → Away (spare selector) 0
+spare-zero false = inl omega
+spare-zero true = inl omega
+
+spare-high : (selector : Bool) (p : ℕ) → 12288 ≤ p → Away (spare selector) p
+spare-high false p far = inr (omega only (far))
+spare-high true p far = inr (omega only (far))
+
+pub finds-old :
+    (selector : Bool) (tree : Tree) (entries : Entries) (pages : List (ℕ × List ℕ)) (before after : Bytes)
+    (has : HasTree (file_of before) tree entries) → before 0 ≡ flag selector
+    → Describes (read (spare (not selector)) 4096 before) tree → AreFit pages
+    → ((p : ℕ) → 1 ≤ root_uses (file_of before) has.height (root_of tree) p → count_written pages p ≡ 0)
+    → ((p : ℕ) → Away (spare selector) p → AwayFrom pages p → after p ≡ before p) → Stores after entries
+finds-old selector tree entries pages before after has selects describes fit apart keeps = record {
+  selector = selector;
+  selects = keeps 0 (spare-zero selector) (low-away pages 0 fit omega) ∙ selects;
+  tree = tree;
+  describes =
+    subst (λ it. Describes it tree)
+      (sym (read-same (spare (not selector)) 4096 after before (λ p low high.
+        let (away, near) = other-spare selector p low high in keeps p away (low-away pages p fit near))))
+      describes;
+  has = same-tree (file_of before) (file_of after) tree entries has (λ page some.
+    let once = has.once page in
+    let far = node-far page (omega only (once, some)) in
+    ap parse (read-same (page * 4096) 4096 after before (λ p low high.
+      keeps p (spare-high selector p (omega only (far, low))) (not-written pages page p (apart page some) (low, high)))));
+}
+
+-- ---- The new file
+
+pub after-like :
+    (selector : Bool) (pages : List (ℕ × List ℕ)) (description : List ℕ) (before x y : Bytes) → AreFit pages
+    → After selector pages description before x → ((p : ℕ) → y p ≡ x p) → After selector pages description before y
+after-like selector pages description before x y fit is same =
+    let files : (page : ℕ) → file_of y page ≡ file_of x page =
+      λ page. ap parse (read-same (page * 4096) 4096 y x (λ p _ _. same p)) in
+    record {
+      selects = same 0 ∙ is.selects;
+      describes = read-same (spare selector) 4096 y x (λ p _ _. same p) ∙ is.describes;
+      writes = like pages files is.writes;
+      keeps = λ page far none. files page ∙ is.keeps page far none;
+    }
+  where
+    like :
+        (own : List (ℕ × List ℕ)) → ((page : ℕ) → file_of y page ≡ file_of x page) → HasPages (file_of x) own
+        → HasPages (file_of y) own
+    like [] _ _ = tt
+    like (page ∷ rest) files (one, more) = (files page.0 ∙ one, like rest files more)
+
+pub record IsNew (file : File) (tree : Tree) (now : Entries) (placer : Placer) : Type 0 where
+  pub has : HasTree file tree now
+  pub shared : (p : ℕ) → root_uses file has.height (root_of tree) p + avail placer p ≡ is_node p
+
+pub finds-new :
+    (d : Disk) (selector : Bool) (tree next : Tree) (root : Option Child) (placer placed : Placer) (replaced : List ℕ)
+    (entries : ℕ) (old now : Entries) (store : IsOpen d selector tree root placer replaced entries old now)
+    → NewRoot (file_of d.view) store.height root (root_of next) placer placed
+    → next.pages ≡ placed.pages → next.entries ≡ entries → (description : List ℕ) (after : Bytes)
+    → After selector placed.written description d.view after → IsNew (file_of after) next now (freed placed replaced)
+finds-new d selector tree next root placer placed replaced entries old now store new pages-are entries-are description after
+    is =
+    let file = file_of d.view in
+    let ready = commit-ready d selector tree root placer placed replaced entries old now store new.moved in
+    let agree : Agree file (file_of after) (root_uses file store.height root) = λ p some.
+      let balance = store.balance p in
+      let shared = store.shared p in
+      is.keeps p (node-far p (omega only (some, balance, shared))) (ready.apart p (omega only (some, balance))) in
+    let uses = new.pages (file_of after) agree is.writes in
+    let all = λ (p : ℕ).
+      let balance = store.balance p in
+      let shared = store.shared p in
+      let own = uses p in
+      let more = count-append placed.free replaced p in
+      let sum : root_uses (file_of after) store.height (root_of next) p + avail (freed placed replaced) p ≡ is_node p =
+        omega only (balance, shared, own, more) in
+      sum in
+    record {
+      has = record {
+        height = store.height;
+        sound = new.sound (file_of after) agree is.writes;
+        holds = new.entries (file_of after) agree is.writes ∙ store.holds;
+        counted = entries-are ∙ store.counted;
+        once = λ p.
+          let sum = all p in
+          let past : ℕ → ℕ = λ n. cond (leb n p) 1 0 in
+          let level : past next.pages ≡ past placed.pages = ap past pages-are in
+          omega only (sum, level);
+      };
+      shared = all;
+    }
+
+pub new-stores :
+    (selector : Bool) (next : Tree) (now : Entries) (placer : Placer) (pages : List (ℕ × List ℕ)) (description : List ℕ)
+    (before after : Bytes) → Describes description next → After selector pages description before after
+    → IsNew (file_of after) next now placer → Stores after now
+new-stores selector next now placer pages description before after describes is new = record {
+  selector = not selector;
+  selects = is.selects;
+  tree = next;
+  describes = subst (λ it. Describes (read (spare it) 4096 after) next) (twice selector)
+    (subst (λ it. Describes it next) (sym is.describes) describes);
+  has = new.has;
+}
+  where
+    twice : (it : Bool) → it ≡ not (not it)
+    twice false = refl
+    twice true = refl
+
+pub new-open :
+    (d : Disk) (selector : Bool) (tree : Tree) (placer : Placer) (entries : ℕ) (now : Entries) → IsSettled selector d
+    → Describes (read (spare (not selector)) 4096 d.view) tree → IsNew (file_of d.view) tree now placer
+    → placer.written ≡ [] → tree.entries ≡ entries
+    → IsOpen d selector tree (root_of tree) placer [] entries now now
+new-open d selector tree placer entries now settled describes new unwritten counted = record {
+  settled = settled;
+  describes = describes;
+  has = new.has;
+  unwritten = unwritten;
+  shared = new.shared;
+  height = new.has.height;
+  sound = new.has.sound;
+  holds = new.has.holds;
+  counted = sym counted ∙ new.has.counted;
+  balance = λ p. omega;
+}
+
+-- The commit's precondition: whatever a crash leaves, it is a store with the old entries, or with the new.
+pub finds-either :
+    (d : Disk) (selector : Bool) (tree next : Tree) (root : Option Child) (placer placed : Placer) (replaced : List ℕ)
+    (entries : ℕ) (old now : Entries) (store : IsOpen d selector tree root placer replaced entries old now)
+    → NewRoot (file_of d.view) store.height root (root_of next) placer placed
+    → next.pages ≡ placed.pages → next.entries ≡ entries → (description : List ℕ) → length description ≡ 4096
+    → Describes description next → (after : Bytes) → OldOrNew selector placed.written description d.view after
+    → Stores after old ⊎ Stores after now
+finds-either d selector tree next root placer placed replaced entries old now store new pages-are entries-are description full
+    describes after either =
+    let ready = commit-ready d selector tree root placer placed replaced entries old now store new.moved in
+    let fit = new.moved.fair.fit in
+    elim either [
+      | inl keeps ↦ inl (finds-old selector tree old placed.written d.view after store.has store.settled.selects store.describes
+          fit ready.apart keeps)
+      | inr same ↦
+        let is = after-like selector placed.written description d.view
+          (after_commit selector placed.written description d.view) after fit
+          (committed selector placed.written description d.view fit ready.once full) same in
+        inr (new-stores selector next now (freed placed replaced) placed.written description d.view after describes is
+          (finds-new d selector tree next root placer placed replaced entries old now store new pages-are entries-are
+            description after is))
+    ]

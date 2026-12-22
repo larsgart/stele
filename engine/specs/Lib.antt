@@ -1,4 +1,10 @@
+pub mod Bytes
 pub mod Twins
 pub mod Place
+pub mod Stores
 pub use Rattle.tree.specs.Tree as tree
 pub use Rattle.engine.specs.Place as place
+pub use Rattle.engine.specs.Bytes as bytes
+pub use Rattle.engine.specs.Stores as stores
+pub use Rattle.tree.specs.Map as map
+pub use Rattle.commit.specs.Disk as disk

@@ -1,15 +1,13 @@
 load("@rattle//bazel:rules.bzl", "rattle_library")
 
-# Tested, not proved. The parts that are proved are in //tree, //codec, //engine and //commit.
+# Tested, not proved: the real file under the store, which is //engine.
 rattle_library(
     name = "store",
     proved = False,
     visibility = ["//visibility:public"],
     deps = [
-        "//codec",
         "//commit",
         "//engine",
-        "//tree",
         "@rattle//library/std",
     ],
 )

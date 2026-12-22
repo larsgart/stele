@@ -129,8 +129,7 @@ abbrev pub scanning-scan_branch {𝓁} : (generics : _) → (ghosts : _) → sca
 scanning-scan_branch generics ghosts = record {
   scan_child-ghosts = λ _. record { file = ghosts.file; height = ghosts.height };
   loop-at = λ now.
-    (length now.found.old ≤ now.limit) × (generics.P-Pages.file now.pages.old ≡ ghosts.file)
-    × (generics.P-Pages.taken now.pages.old ≡ generics.P-Pages.taken now.args.pages.old)
+    (length now.found.old ≤ now.limit)
     × (scanned now.from.now now.limit now.found.old
         (gather (inside ghosts.file ghosts.height) (drop now.at now.children.now))
       ≡ scanned now.from.now now.limit now.args.found.old (gather (inside ghosts.file ghosts.height) now.children.now));

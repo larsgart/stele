@@ -17,12 +17,10 @@ pub trait Disk {
     ghost allows: { Self → specs.disk.Bytes → Type 0 };
 
     /// Fills the buffer, or fails.
-    fn read(&mut self, offset: usize, buffer: &mut [u8]) -> Result<(), Self::Error>
+    fn read(&self, offset: usize, buffer: &mut [u8]) -> Result<(), Self::Error>
         ensures reads {
-            (it : _) → result ≡ Ok it → buffer.new ≡ specs.disk.read offset (length buffer.old) (state self.old).view
-        }
-        ensures keeps { state self.new ≡ state self.old }
-        ensures same { (after : _) → allows self.old after → allows self.new after };
+            (it : _) → result ≡ Ok it → buffer.new ≡ specs.disk.read offset (length buffer.old) (state self.now).view
+        };
 
     /// Writes all of it, or fails and may have written any of it.
     fn write(&mut self, offset: usize, bytes: &[u8]) -> Result<(), Self::Error>
