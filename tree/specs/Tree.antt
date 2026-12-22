@@ -1,7 +1,7 @@
 -- Which entries a tree has, and when it is sound. `file` says which node each page holds, and a tree's height counts the
 -- branches above each leaf.
 
-from Rattle.tree.specs.Map use Key, Sorted, StartsEmpty, less, put, since
+from Rattle.tree.specs.Map use Key, Sorted, StartsEmpty, less, put, remove, since
 from Rattle.tree.specs.Pages use sum
 from Rattle.tree.types use
     Branch, Leaf, Loaded, Stored, nodes-Child as Child, nodes-Node as Node, nodes-Node-Branch-pair-list-view as children_in
@@ -184,3 +184,58 @@ pub record Refilled (file : File) (height : ℕ) (key value : Key) (is_new : Boo
 -- A scan adds the entries from this key on, until there are `limit`.
 abbrev pub scanned : Key → ℕ → Entries → Entries → Entries
 scanned from limit found entries = take limit (found ++ since from entries)
+
+-- ---- Removing
+
+-- Removing this key made that many entries fewer.
+abbrev pub CountsDown : Bool → Key → Entries → Type 0
+CountsDown was_there key entries = length entries ≡ length (remove key entries) + cond was_there 1 0
+
+-- What is left of a node: nothing, or one that holds these entries.
+abbrev pub Leaves : File → ℕ → Entries → Option Node → Type 0
+Leaves _ _ entries None = entries ≡ []
+Leaves file height entries (Some node) = IsSound file height node × (entries_of file height node ≡ entries)
+
+-- The bytes that a node takes in its page, but for the page's first three.
+abbrev pub node_size : Node → ℕ
+node_size (Leaf entries) = sum (entry_sizes entries)
+node_size (Branch children) = sum (child_sizes (children_in children))
+
+abbrev pub unbounded : Children → Children
+unbounded [] = []
+unbounded (first ∷ rest) = ([], first.1) ∷ rest
+
+abbrev pub bounded : Key → Children → Children
+bounded _ [] = []
+bounded key (first ∷ rest) = (key, first.1) ∷ rest
+
+-- The children but for the one at this index. A branch's first child has the empty key.
+abbrev pub without : ℕ → Children → Children
+without at children = unbounded (take at children ++ drop (suc at) children)
+
+-- These children hold the same entries in no more room.
+pub record Settled (file : File) (height : ℕ) (old new : Children) : Type 0 where
+  pub sound : AreKids file height new
+  pub small : sum (child_sizes new) ≤ sum (child_sizes old)
+  pub same : gather (inside file height) new ≡ gather (inside file height) old
+
+-- The children of a branch, after a key was removed from one of them. If that left none, the branch goes too.
+pub record Lessened (file : File) (height : ℕ) (key : Key) (was_there : Bool) (old new : Children) : Type 0 where
+  pub sound : 0 < length new → AreKids file height new
+  pub small : sum (child_sizes new) ≤ sum (child_sizes old)
+  pub removes : gather (inside file height) new ≡ remove key (gather (inside file height) old)
+  pub counts : CountsDown was_there key (gather (inside file height) old)
+
+-- The two nodes hold the entries of neighbours, the second's from this key on, and fit in one page.
+pub record AreMates (file : File) (height : ℕ) (left : Node) (first : Key) (right : Node) : Type 0 where
+  pub left_sound : IsSound file height left
+  pub right_sound : IsSound file height right
+  pub before : Before (entries_of file height left) first
+  pub from : From first (entries_of file height right)
+  pub short : length first ≤ 512
+  pub fit : node_size left + node_size right ≤ 3568
+
+-- The root is no higher than it was.
+abbrev pub IsLowerRoot : File → ℕ → Entries → Option Child → Type 0
+IsLowerRoot file height entries root =
+    (now : ℕ) × (now ≤ height) × IsRoot file now root × (root_entries file now root ≡ entries)

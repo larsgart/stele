@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Verifies the tree, but for what its BUILD file lists as unproved, builds the store on it, and tests that on 30,000 random histories with crashes. RATTLE is where Rattle is set up.
+# Verifies the tree, builds the store on it, and tests that on 30,000 random histories with crashes. RATTLE is where Rattle is set up.
 set -euo pipefail
 cd "$(dirname "$0")"
 RATTLE=${RATTLE:-$HOME/.local/opt/rattle}
@@ -13,4 +13,4 @@ for part in 0 1 2 3 4 5; do
     runs+=($!)
 done
 for run in "${runs[@]}"; do wait "$run"; done
-echo "The tree is verified, but for what tree/BUILD.bazel lists, and the store passes."
+echo "The tree is verified, and the store passes."

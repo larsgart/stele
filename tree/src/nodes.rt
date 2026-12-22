@@ -306,7 +306,7 @@ fn put_child<P: Pages>(
 }
 
 /// Puts a node in a child's place, and what it had no room for after it.
-fn fill(children: &mut Vec<(Vec<u8>, Child)>, at: usize, halves: Halves)
+pub fn fill(children: &mut Vec<(Vec<u8>, Child)>, at: usize, halves: Halves)
     requires { at < length children.old }
     ensures {
         (child : _) → specs.tree.IsAt children.old at child
@@ -320,7 +320,7 @@ fn fill(children: &mut Vec<(Vec<u8>, Child)>, at: usize, halves: Halves)
     }
 }
 
-fn entry_sizes(entries: &[(Vec<u8>, Vec<u8>)]) -> (Vec<usize>, usize)
+pub fn entry_sizes(entries: &[(Vec<u8>, Vec<u8>)]) -> (Vec<usize>, usize)
     requires { specs.tree.IsRoomy (specs.tree.entry_sizes entries.now) }
     ensures sizes { result.0 ≡ specs.tree.entry_sizes entries.now }
     ensures total { result.1 ≡ specs.pages.sum (specs.tree.entry_sizes entries.now) }
@@ -335,7 +335,7 @@ fn entry_sizes(entries: &[(Vec<u8>, Vec<u8>)]) -> (Vec<usize>, usize)
     (sizes, total)
 }
 
-fn child_sizes(children: &[(Vec<u8>, Child)]) -> (Vec<usize>, usize)
+pub fn child_sizes(children: &[(Vec<u8>, Child)]) -> (Vec<usize>, usize)
     requires { specs.tree.IsRoomy (specs.tree.child_sizes children.now) }
     ensures sizes { result.0 ≡ specs.tree.child_sizes children.now }
     ensures total { result.1 ≡ specs.pages.sum (specs.tree.child_sizes children.now) }

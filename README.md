@@ -2,7 +2,7 @@
 
 An embedded, transactional key-value store with indexes, written and verified in
 [Rattle](https://github.com/anthropics/rattle). Research: the store works and is tested, but only D0's small
-program, and finding, putting and scanning in the store's tree, are proved.
+program and the store's tree in memory are proved.
 
 - **Scope:** ordered map, ACID transactions with one writer, secondary indexes. No SQL, no planner, no replication.
 - **Design:** a copy-on-write B+tree whose root is switched by one small write, as in LMDB.
@@ -36,8 +36,8 @@ them) and `proofs/Theorem.antt` (what is promised). The checker reads the rest.
 
 ## D1
 
-`store/` is the B+tree store: get, put, delete, ordered scans, commit and rollback. **It isn't proved,** apart from part of its
-tree (D2). `./check.sh` builds it and runs 30,000 random histories against a plain map. That takes about a minute, and the
+`store/` is the B+tree store: get, put, delete, ordered scans, commit and rollback. **It isn't proved,** apart from its tree in
+memory (D2). `./check.sh` builds it and runs 30,000 random histories against a plain map. That takes about a minute, and the
 first run some minutes more, to verify Rattle's standard library.
 
 - **Tested:** the simulated disk follows D0's assumptions. It cuts commits off at any write or sync, fails syncs, and
@@ -48,25 +48,21 @@ first run some minutes more, to verify Rattle's standard library.
 - **Limits:** a key has at most 512 bytes and a value 1,024. Opening reads the whole tree to find the free pages. Pages
   have no checksums, and nothing stops two programs from opening the same file, which would damage it.
 
-## D2, in progress
+## D2
 
-`tree/` is the store's tree in memory. Finding, putting and scanning are verified. To trust that, read `specs/Map.antt`,
-`specs/Pages.antt`, `specs/Tree.antt`, and the contracts in `src/lib.rt`, `src/nodes.rt` and
-`src/scanning.rt`.
+`tree/` is the store's tree in memory, verified. To trust it, read `specs/Map.antt`, `specs/Pages.antt`,
+`specs/Tree.antt`, and the contracts in `src/`.
 
-- **Proved, of one page:** finding, putting and removing an entry do to a leaf what they do to a sorted map, and keep it
-  sorted. A branch routes a key to the child that has it. A page that is too full splits into two that fit, neither
-  empty.
-- **Proved, of the whole tree:** `get` finds what the sorted map of all its entries has. `put_root` gives a tree with
-  exactly the entries that putting into that map gives, and says rightly whether the key is new. The tree stays sound:
-  its leaves are equally deep, its keys are in order, and every node fits in a page. `scan` lists the entries from a key
-  on, in order, up to its limit.
+- **Proved, of the whole tree:** it behaves as a sorted map of all its entries. `get` finds what the map has. `put_root`
+  and `remove_root` give a tree with exactly the entries that the map would have then, and say rightly whether the key was
+  there. `scan` lists the entries from a key on, in order, up to its limit.
+- **Proved, of its shape:** it stays sound. Its leaves are equally deep, its keys are in order, no node is empty, and
+  every node fits in a page. So a page that is too full splits into two that fit, and nodes only join if they fit in one.
 - **Proved, of the definitions:** they describe a map (`proofs/Laws.antt`). What was put is found, what was removed
   isn't, and no other key changes.
-- **Not proved yet:** removing from the whole tree, and joining nodes. That is `src/removing.rt`, which the build marks as
-  unproved.
-- **Not covered:** that these end, or that they succeed. If they fail, the error came from reading a page.
-  The store isn't proved to call the tree as its contracts ask, nor to read pages as they ask.
+- **Not covered:** that these end, or that they succeed. If they fail, the error came from reading a page. How full the
+  nodes are isn't claimed either. The store isn't proved to call the tree as its contracts ask, nor to read pages as they
+  ask.
 
 ## License
 

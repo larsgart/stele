@@ -2,6 +2,8 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.tree.crate.given use
+    removing-remove_root-given, removing-remove_under-given, removing-remove_branch-given,
+    removing-remove_child-given, removing-put_back-given, removing-join-given, removing-join_two-given,
     scanning-scan-given, scanning-scan_child-given, scanning-scan_under-given, scanning-scan_branch-given,
     scanning-scan_leaf-given, nodes-child_sizes-given, nodes-entry_sizes-given, nodes-put_branch-given, nodes-put_child-given, nodes-put_root-given,
     nodes-put_under-given, nodes-get-given, nodes-get_branch-given, nodes-get_under-given, nodes-get_child-given, cut-given, is_less-given, rank-given, route-given
@@ -131,4 +133,43 @@ scanning-scan_branch generics ghosts = record {
     × (scanned now.from.now now.limit now.found.old
         (gather (inside ghosts.file ghosts.height) (drop now.at now.children.now))
       ≡ scanned now.from.now now.limit now.args.found.old (gather (inside ghosts.file ghosts.height) now.children.now));
+}
+
+abbrev pub removing-remove_root {𝓁} : (generics : _) → (ghosts : _) → removing-remove_root-given {𝓁} generics ghosts
+removing-remove_root _ ghosts = record {
+  remove_under-left-ghosts = λ _. record { file = ghosts.file; height = ghosts.height };
+}
+
+abbrev pub removing-remove_under {𝓁} : (generics : _) → (ghosts : _) → removing-remove_under-given {𝓁} generics ghosts
+removing-remove_under _ ghosts = record {
+  remove_branch-ghosts = λ _. record { file = ghosts.file; height = pred ghosts.height };
+}
+
+abbrev pub removing-remove_branch {𝓁} : (generics : _) → (ghosts : _) → removing-remove_branch-given {𝓁} generics ghosts
+removing-remove_branch _ ghosts = record {
+  remove_child-was_there-ghosts = λ _. record { file = ghosts.file; height = ghosts.height };
+}
+
+abbrev pub removing-remove_child {𝓁} : (generics : _) → (ghosts : _) → removing-remove_child-given {𝓁} generics ghosts
+removing-remove_child _ ghosts = record {
+  remove_under-left-ghosts = record { file = ghosts.file; height = ghosts.height };
+  put_back-ghosts = record { file = ghosts.file; height = ghosts.height };
+}
+
+abbrev pub removing-put_back {𝓁} : (generics : _) → (ghosts : _) → removing-put_back-given {𝓁} generics ghosts
+removing-put_back _ ghosts = record {
+  join-ghosts = λ _. record { file = ghosts.file; height = ghosts.height };
+  join-then-at-gt0-ghosts = λ _. record { file = ghosts.file; height = ghosts.height };
+}
+
+abbrev pub removing-join {𝓁} : (generics : _) → (ghosts : _) → removing-join-given {𝓁} generics ghosts
+removing-join _ ghosts = record {
+  size_of-ghosts = λ _. record { file = ghosts.file; height = ghosts.height };
+  size_of-2-ghosts = λ _. record { file = ghosts.file; height = ghosts.height };
+  join_two-ghosts = λ _. record { file = ghosts.file; height = ghosts.height };
+}
+
+abbrev pub removing-join_two {𝓁} : (generics : _) → (ghosts : _) → removing-join_two-given {𝓁} generics ghosts
+removing-join_two _ ghosts = record {
+  merge-ghosts = λ _. record { file = ghosts.file; height = ghosts.height };
 }

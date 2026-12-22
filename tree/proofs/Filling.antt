@@ -71,7 +71,7 @@ starts-take zero (_ ∷ _) some _ = absurd (omega)
 starts-take (suc _) (_ ∷ _) _ is = is
 
 -- The first child of a branch has no lower bound of its own.
-unbound :
+pub unbound :
     (inside : Child → Entries) (Is : Child → Type 0) (first : Key × Child) (rest : Children)
     → Linked inside Is (first ∷ rest) → IsBranch inside Is (([], first.1) ∷ rest)
 unbound inside Is first rest ((above, sorted), (_, short), (from, before, divided), (is, each)) = record {
@@ -128,7 +128,7 @@ cut-branch file height children at {child} kids some is below above =
 
 -- ---- A sound node isn't empty
 
-some-append : (s t : Entries) → 0 < length s → 0 < length (s ++ t)
+pub some-append : (s t : Entries) → 0 < length s → 0 < length (s ++ t)
 some-append [] _ none = absurd (omega)
 some-append (_ ∷ _) _ _ = grind
 
@@ -166,16 +166,16 @@ before-put high key value (entry ∷ rest) lt (before, more) = elim (either (les
   | inr is ↦ elim (either (less key entry.0)) [ inl lt' ↦ grind | inr ge ↦ grind ]
 ]
 
-before-parts : (s t : Entries) (key : Key) → Before (s ++ t) key → Before s key × Before t key
+pub before-parts : (s t : Entries) (key : Key) → Before (s ++ t) key → Before s key × Before t key
 before-parts [] _ _ before = (tt, before)
 before-parts (_ ∷ s) t key (lt, more) = let (left, right) = before-parts s t key more in ((lt, left), right)
 
-from-parts : (key : Key) (s t : Entries) → From key (s ++ t) → From key s × From key t
+pub from-parts : (key : Key) (s t : Entries) → From key (s ++ t) → From key s × From key t
 from-parts _ [] _ from = (tt, from)
 from-parts key (_ ∷ s) t (le, more) = let (left, right) = from-parts key s t more in ((le, left), right)
 
 -- A key at or below some entries is less than one that they are all before.
-between :
+pub between :
     (low high : Key) (entries : Entries) → 0 < length entries → From low entries → Before entries high
     → less low high ≡ true
 between _ _ [] none _ _ = absurd (omega)
@@ -189,7 +189,7 @@ IsBelowNext key entries (next ∷ _) = (less key next.0 ≡ true) × Before entr
 abbrev pub Row : File → ℕ → Children → Type 0
 Row file height children = Linked (inside file height) (λ child. IsSound file height (node_of file child)) children
 
-fill-one :
+pub fill-one :
     (file : File) (height : ℕ) (key : Key) (node : Node) (rest : Children)
     → length key ≤ 512 → From key (entries_of file height node)
     → IsBelowNext key (entries_of file height node) rest → IsSound file height node → Row file height rest
@@ -244,11 +244,56 @@ pub parts-at :
 parts-at children at is =
     sym (take-append-drop at children) ∙ ap (λ it. take at children ++ it) (drop_at children at is)
 
-starts-prefix :
+pub starts-prefix :
     (s : Children) (old new : Key × Child) (rest more : Children) → new.0 ≡ old.0 → StartsEmpty (s ++ old ∷ rest)
     → StartsEmpty (s ++ new ∷ more)
 starts-prefix [] _ _ _ _ same is = same ∙ is
 starts-prefix (_ ∷ _) _ _ _ _ _ is = is
+
+pub kids-of :
+    (file : File) (height : ℕ) (children : Children) → StartsEmpty children → Row file height children
+    → AreKids file height children
+kids-of _ _ _ first (sorted, short, divided, each) =
+    record { first = first; sorted = sorted; short = short; divided = divided; each = each }
+
+-- Filling a child's place with what may stand there: keys from its own up to the next child's.
+pub placed :
+    (file : File) (height : ℕ) (children : Children) (at : ℕ) (entries : Entries) (node : Node)
+    (more : Option (Key × Node)) {child : Key × Child} → AreKids file height children
+    → get_elem? children at ≡ Some child → From child.0 entries
+    → IsBelowNext child.0 entries (drop (suc at) children) → Holds file height entries node more
+    → AreKids file height (fill children at child.0 node more)
+      × (gather (inside file height) (fill children at child.0 node more)
+        ≡ gather (inside file height) (take at children)
+          ++ (entries ++ gather (inside file height) (drop (suc at) children)))
+placed file height children at entries node more {child} kids is from below holds =
+    let within = inside file height in
+    let Is : Child → Type 0 = λ child. IsSound file height (node_of file child) in
+    let s = take at children in
+    let t = drop (suc at) children in
+    let new : Key × Child = (child.0, Loaded node) in
+    let parted = parts-at children at is in
+    let whole = linked within Is children kids in
+    let old : Row file height (child ∷ t) =
+      subst (Row file height) (drop_at children at is) (linked-drop within Is at children whole) in
+    let row : Row file height (new ∷ (extra more ++ t)) =
+      fill-row file height child.0 entries node more t old.1.0 from below holds
+        (linked-drop within Is (suc at) children whole) in
+    (kids-of file height (s ++ new ∷ (extra more ++ t))
+        (starts-prefix s child new t (extra more ++ t) refl (subst StartsEmpty parted kids.first))
+        (linked-prefix within Is s child t new (extra more ++ t) (subst (Row file height) parted whole) row
+          (less-irrefl child.0)),
+      gather-append within s (new ∷ (extra more ++ t))
+      ∙ ap (λ it. gather within s ++ it) (fill-entries file height child.0 entries node more t holds))
+
+-- A child and what comes after it.
+pub row-at :
+    (file : File) (height : ℕ) (children : Children) (at : ℕ) {child : Key × Child} → AreKids file height children
+    → get_elem? children at ≡ Some child → Row file height (child ∷ drop (suc at) children)
+row-at file height children at kids is =
+    let within = inside file height in
+    let Is : Child → Type 0 = λ child. IsSound file height (node_of file child) in
+    subst (Row file height) (drop_at children at is) (linked-drop within Is at children (linked within Is children kids))
 
 head-below :
     (inside : Child → Entries) (Is : Child → Type 0) (child : Key × Child) (rest : Children) (key value : Key)
@@ -270,31 +315,14 @@ filled file height children at key value node more {child} kids is floors holds 
     let Is : Child → Type 0 = λ child. IsSound file height (node_of file child) in
     let s = take at children in
     let t = drop (suc at) children in
-    let new : Key × Child = (child.0, Loaded node) in
-    let parted = parts-at children at is in
     let (le, above) = floor-at children at key kids.sorted is floors in
     let (_, before, after) = routed within Is children at key kids is floors in
-    let whole = linked within Is children kids in
-    let old : Row file height (child ∷ t) =
-      subst (Row file height) (drop_at children at is) (linked-drop within Is at children whole) in
-    let row : Row file height (new ∷ (extra more ++ t)) =
-      fill-row file height child.0 (put key value (within child.1)) node more t old.1.0
-        (from-put child.0 key value (within child.1) le old.2.0) (head-below within Is child t key value old above)
-        holds (linked-drop within Is (suc at) children whole) in
-    let (sorted, short, divided, each) =
-      linked-prefix within Is s child t new (extra more ++ t) (subst (Row file height) parted whole) row
-        (less-irrefl child.0) in
-    (record {
-        first = starts-prefix s child new t (extra more ++ t) refl (subst StartsEmpty parted kids.first);
-        sorted = sorted;
-        short = short;
-        divided = divided;
-        each = each;
-      },
-      gather-append within s (new ∷ (extra more ++ t))
-      ∙ ap (λ it. gather within s ++ it)
-          (fill-entries file height child.0 (put key value (within child.1)) node more t holds)
-      ∙ sym (put-around (gather within s) (within child.1) (gather within t) key value before after)
+    let row = row-at file height children at kids is in
+    let (sound, whole) =
+      placed file height children at (put key value (within child.1)) node more kids is
+        (from-put child.0 key value (within child.1) le row.2.0) (head-below within Is child t key value row above) holds in
+    (sound,
+      whole ∙ sym (put-around (gather within s) (within child.1) (gather within t) key value before after)
       ∙ ap (put key value) (sym (gather-at within children at is)))
 
 pub fill-size :
@@ -322,12 +350,6 @@ fill-size file height entries children at node more {child} is holds =
     grows (Some _) (_, _, _, _, _, short) = grind
 
 -- ---- What the code computes
-
-kids-of :
-    (file : File) (height : ℕ) (children : Children) → StartsEmpty children → Row file height children
-    → AreKids file height children
-kids-of _ _ _ first (sorted, short, divided, each) =
-    record { first = first; sorted = sorted; short = short; divided = divided; each = each }
 
 pub grown :
     (file : File) (height : ℕ) (entries : Entries) (left right : Node) (first : Key)

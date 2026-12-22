@@ -1,59 +1,223 @@
 //! Removing an entry. A node that has little left joins a neighbour.
 
-use crate::nodes::{Child, Node, Pages, loaded, take_at, take_child};
+use crate::nodes::{Child, Node, Pages, child_sizes, entry_sizes, fill, loaded, take_at, take_child};
 use crate::{PAGE, remove, route};
+
+ghost { from Prim.Native.Nat use suc };
 
 /// Returns the new root, and whether the key was there.
 pub fn remove_root<P: Pages>(
     root: Option<Child>,
     key: &[u8],
     pages: &mut P,
-) -> Result<(Option<Child>, bool), P::Error> {
+) -> Result<(Option<Child>, bool), P::Error>
+    ghost file: { specs.tree.File }
+    ghost height: { ℕ }
+    requires same { P-Pages.file pages.old ≡ file }
+    requires sound { specs.tree.IsRoot file height root }
+    ensures removes {
+        (done : _) → result ≡ Ok done
+        → specs.tree.IsLowerRoot file height
+            (specs.map.remove key.now (specs.tree.root_entries file height root)) done.0
+    }
+    ensures counts {
+        (done : _) → result ≡ Ok done
+        → specs.tree.CountsDown done.1 key.now (specs.tree.root_entries file height root)
+    }
+    ensures fails { (error : _) → result ≡ Err error → P-Pages.may_fail error }
+    ensures keeps { P-Pages.file pages.new ≡ file }
+{
     let Some(child) = root else {
         return Ok((None, false));
     };
     let node = take_child(child, pages)?;
     let (left, was_there) = remove_under(node, key, pages)?;
-    match left {
-        None => Ok((None, was_there)),
-        Some(node) => Ok((Some(shorten(node)), was_there)),
+    Ok((lower(left), was_there))
+}
+
+/// What is left of the root becomes the new one.
+fn lower(left: Option<Node>) -> Option<Child>
+    ensures {
+        (file : _) (height : ℕ) (entries : _) → specs.tree.Leaves file height entries left
+        → specs.tree.IsLowerRoot file height entries result
     }
+{
+    let node = left?;
+    Some(shorten(loaded(node)))
+}
+
+/// A root with one child gives way to it.
+fn shorten(root: Child) -> Child
+    ensures {
+        (file : _) (height : ℕ) → specs.tree.IsSound file height (specs.tree.node_of file root)
+        → specs.tree.IsLowerRoot file height (specs.tree.inside file height root) (Some result)
+    }
+{
+    match root {
+        Child::Stored(page) => Child::Stored(page),
+        Child::Loaded(node) => match *node {
+            Node::Leaf(entries) => loaded(Node::Leaf(entries)),
+            Node::Branch(children) => shorten_branch(children),
+        },
+    }
+}
+
+fn shorten_branch(mut children: Vec<(Vec<u8>, Child)>) -> Child
+    ensures {
+        (file : _) (height : ℕ) → specs.tree.AreKids file height children
+        → specs.pages.sum (specs.tree.child_sizes children) ≤ 4093
+        → specs.tree.IsLowerRoot file (suc height)
+            (specs.tree.gather (specs.tree.inside file height) children) (Some result)
+    }
+{
+    if children.len() != 1 {
+        return loaded(Node::Branch(children));
+    }
+    shorten(children.remove(0).1)
 }
 
 /// Returns the node, unless it is empty now, and whether the key was there.
-fn remove_under<P: Pages>(node: Node, key: &[u8], pages: &mut P) -> Result<(Option<Node>, bool), P::Error> {
+fn remove_under<P: Pages>(node: Node, key: &[u8], pages: &mut P) -> Result<(Option<Node>, bool), P::Error>
+    ghost file: { specs.tree.File }
+    ghost height: { ℕ }
+    requires same { P-Pages.file pages.old ≡ file }
+    requires sound { specs.tree.IsSound file height node }
+    ensures removes {
+        (done : _) → result ≡ Ok done
+        → specs.tree.Leaves file height (specs.map.remove key.now (specs.tree.entries_of file height node)) done.0
+    }
+    ensures counts {
+        (done : _) → result ≡ Ok done
+        → specs.tree.CountsDown done.1 key.now (specs.tree.entries_of file height node)
+    }
+    ensures fails { (error : _) → result ≡ Err error → P-Pages.may_fail error }
+    ensures keeps { P-Pages.file pages.new ≡ file }
+{
     match node {
-        Node::Leaf(mut entries) => {
-            let was_there = remove(&mut entries, key);
-            if entries.is_empty() { Ok((None, was_there)) } else { Ok((Some(Node::Leaf(entries)), was_there)) }
-        }
-        Node::Branch(mut children) => {
-            let at = route(&children, key);
-            let child = take_at(&mut children, at, pages)?;
-            let (left, was_there) = remove_under(child, key, pages)?;
-            match left {
-                Some(child) => {
-                    let is_small = size(&child) <= PAGE / 4;
-                    children[at].1 = loaded(child);
-                    if is_small && !join(&mut children, at, pages)? && at > 0 {
-                        join(&mut children, at - 1, pages)?;
-                    }
-                }
-                None => {
-                    children.remove(at);
-                    if children.is_empty() {
-                        return Ok((None, was_there));
-                    }
-                    children[0].0 = Vec::new();
-                }
-            }
-            Ok((Some(Node::Branch(children)), was_there))
-        }
+        Node::Leaf(entries) => Ok(remove_leaf(entries, key)),
+        Node::Branch(children) => remove_branch(children, key, pages),
     }
 }
 
+fn remove_leaf(mut entries: Vec<(Vec<u8>, Vec<u8>)>, key: &[u8]) -> (Option<Node>, bool)
+    requires sound { specs.tree.IsLeaf entries }
+    requires small { specs.pages.sum (specs.tree.entry_sizes entries) ≤ 4093 }
+    ensures removes { (file : _) → specs.tree.Leaves file 0 (specs.map.remove key.now entries) result.0 }
+    ensures counts { specs.tree.CountsDown result.1 key.now entries }
+{
+    let was_there = remove(&mut entries, key);
+    if entries.is_empty() {
+        return (None, was_there);
+    }
+    (Some(Node::Leaf(entries)), was_there)
+}
+
+fn remove_branch<P: Pages>(
+    mut children: Vec<(Vec<u8>, Child)>,
+    key: &[u8],
+    pages: &mut P,
+) -> Result<(Option<Node>, bool), P::Error>
+    ghost file: { specs.tree.File }
+    ghost height: { ℕ }
+    requires same { P-Pages.file pages.old ≡ file }
+    requires sound { specs.tree.AreKids file height children }
+    requires small { specs.pages.sum (specs.tree.child_sizes children) ≤ 4093 }
+    ensures removes {
+        (done : _) → result ≡ Ok done
+        → specs.tree.Leaves file (suc height)
+            (specs.map.remove key.now (specs.tree.gather (specs.tree.inside file height) children)) done.0
+    }
+    ensures counts {
+        (done : _) → result ≡ Ok done
+        → specs.tree.CountsDown done.1 key.now (specs.tree.gather (specs.tree.inside file height) children)
+    }
+    ensures fails { (error : _) → result ≡ Err error → P-Pages.may_fail error }
+    ensures keeps { P-Pages.file pages.new ≡ file }
+{
+    let was_there = remove_child(&mut children, key, pages)?;
+    if children.is_empty() {
+        return Ok((None, was_there));
+    }
+    Ok((Some(Node::Branch(children)), was_there))
+}
+
+/// Removes the entry from the child that it belongs to.
+fn remove_child<P: Pages>(children: &mut Vec<(Vec<u8>, Child)>, key: &[u8], pages: &mut P) -> Result<bool, P::Error>
+    ghost file: { specs.tree.File }
+    ghost height: { ℕ }
+    requires same { P-Pages.file pages.old ≡ file }
+    requires sound { specs.tree.AreKids file height children.old }
+    ensures removes {
+        (was_there : _) → result ≡ Ok was_there
+        → specs.tree.Lessened file height key.now was_there children.old children.new
+    }
+    ensures fails { (error : _) → result ≡ Err error → P-Pages.may_fail error }
+    ensures keeps { P-Pages.file pages.new ≡ file }
+{
+    let at = route(children, key);
+    let child = take_at(children, at, pages)?;
+    let (left, was_there) = remove_under(child, key, pages)?;
+    match left {
+        None => close(children, at),
+        Some(child) => put_back(children, at, child, pages)?,
+    }
+    Ok(was_there)
+}
+
+/// Takes out a child that nothing is left of.
+fn close(children: &mut Vec<(Vec<u8>, Child)>, at: usize)
+    requires { at < length children.old }
+    ensures { children.new ≡ specs.tree.without at children.old }
+{
+    children.remove(at);
+    if !children.is_empty() {
+        children[0].0 = Vec::new();
+    }
+}
+
+/// Puts a node in a child's place, and joins it with a neighbour if it is small.
+fn put_back<P: Pages>(
+    children: &mut Vec<(Vec<u8>, Child)>,
+    at: usize,
+    node: Node,
+    pages: &mut P,
+) -> Result<(), P::Error>
+    ghost file: { specs.tree.File }
+    ghost height: { ℕ }
+    requires same { P-Pages.file pages.old ≡ file }
+    requires within { at < length children.old }
+    requires sound {
+        (child : _) → specs.tree.IsAt children.old at child
+        → specs.tree.AreKids file height (specs.tree.fill children.old at child.0 node None)
+    }
+    requires node { specs.tree.IsSound file height node }
+    ensures settles {
+        (done : _) → result ≡ Ok done → (child : _) → specs.tree.IsAt children.old at child
+        → specs.tree.Settled file height (specs.tree.fill children.old at child.0 node None) children.new
+    }
+    ensures fails { (error : _) → result ≡ Err error → P-Pages.may_fail error }
+    ensures keeps { P-Pages.file pages.new ≡ file }
+{
+    let is_small = size(&node) <= PAGE / 4;
+    fill(children, at, (node, None));
+    if is_small && !join(children, at, pages)? && at > 0 {
+        join(children, at - 1, pages)?;
+    }
+    Ok(())
+}
+
 /// Joins a child with the next one if they fit in a page. Returns whether they did.
-fn join<P: Pages>(children: &mut Vec<(Vec<u8>, Child)>, at: usize, pages: &mut P) -> Result<bool, P::Error> {
+fn join<P: Pages>(children: &mut Vec<(Vec<u8>, Child)>, at: usize, pages: &mut P) -> Result<bool, P::Error>
+    ghost file: { specs.tree.File }
+    ghost height: { ℕ }
+    requires same { P-Pages.file pages.old ≡ file }
+    requires within { at < length children.old }
+    requires sound { specs.tree.AreKids file height children.old }
+    ensures settles { (done : _) → result ≡ Ok done → specs.tree.Settled file height children.old children.new }
+    ensures leaves { result ≡ Ok false → children.new ≡ children.old }
+    ensures fails { (error : _) → result ≡ Err error → P-Pages.may_fail error }
+    ensures keeps { P-Pages.file pages.new ≡ file }
+{
     if at + 1 >= children.len() {
         return Ok(false);
     }
@@ -61,14 +225,44 @@ fn join<P: Pages>(children: &mut Vec<(Vec<u8>, Child)>, at: usize, pages: &mut P
     if size_of(&children[at].1, pages)? + size_of(&children[at + 1].1, pages)? > PAGE - 522 {
         return Ok(false);
     }
-    let (first, right) = children.remove(at + 1);
-    let right = take_child(right, pages)?;
-    let left = take_at(children, at, pages)?;
-    children[at].1 = loaded(merge(left, first, right));
+    join_two(children, at, pages)?;
     Ok(true)
 }
 
-fn size_of<P: Pages>(child: &Child, pages: &mut P) -> Result<usize, P::Error> {
+/// Joins a child with the next one. They fit in a page.
+fn join_two<P: Pages>(children: &mut Vec<(Vec<u8>, Child)>, at: usize, pages: &mut P) -> Result<(), P::Error>
+    ghost file: { specs.tree.File }
+    ghost height: { ℕ }
+    requires same { P-Pages.file pages.old ≡ file }
+    requires within { at + 1 < length children.old }
+    requires sound { specs.tree.AreKids file height children.old }
+    requires fit {
+        (left right : _) → specs.tree.IsAt children.old at left → specs.tree.IsAt children.old (suc at) right
+        → specs.tree.node_size (specs.tree.node_of file left.1) + specs.tree.node_size (specs.tree.node_of file right.1)
+          ≤ 3568
+    }
+    ensures settles { (done : _) → result ≡ Ok done → specs.tree.Settled file height children.old children.new }
+    ensures fails { (error : _) → result ≡ Err error → P-Pages.may_fail error }
+    ensures keeps { P-Pages.file pages.new ≡ file }
+{
+    let (first, right) = children.remove(at + 1);
+    let right = take_child(right, pages)?;
+    let left = take_at(children, at, pages)?;
+    fill(children, at, (merge(left, first, right), None));
+    Ok(())
+}
+
+fn size_of<P: Pages>(child: &Child, pages: &mut P) -> Result<usize, P::Error>
+    ghost file: { specs.tree.File }
+    ghost height: { ℕ }
+    requires same { P-Pages.file pages.old ≡ file }
+    requires sound { specs.tree.IsSound file height (specs.tree.node_of file child.now) }
+    ensures sizes {
+        (size : _) → result ≡ Ok size → size ≡ 3 + specs.tree.node_size (specs.tree.node_of file child.now)
+    }
+    ensures fails { (error : _) → result ≡ Err error → P-Pages.may_fail error }
+    ensures keeps { P-Pages.file pages.new ≡ file }
+{
     match child {
         Child::Stored(page) => {
             let node = pages.load(*page)?;
@@ -78,56 +272,54 @@ fn size_of<P: Pages>(child: &Child, pages: &mut P) -> Result<usize, P::Error> {
     }
 }
 
+/// The bytes that a node takes in its page.
+fn size(node: &Node) -> usize
+    requires { specs.tree.node_size node.now ≤ 4093 }
+    ensures { result ≡ 3 + specs.tree.node_size node.now }
+{
+    match node {
+        Node::Leaf(entries) => 3 + entry_sizes(entries).1,
+        Node::Branch(children) => 3 + child_sizes(children).1,
+    }
+}
+
 /// The two are as deep as each other, and the right one's keys start from `first`.
-fn merge(left: Node, first: Vec<u8>, right: Node) -> Node {
+fn merge(left: Node, first: Vec<u8>, right: Node) -> Node
+    ghost file: { specs.tree.File }
+    ghost height: { ℕ }
+    requires { specs.tree.AreMates file height left first right }
+    ensures sound { specs.tree.IsSound file height result }
+    ensures joins {
+        specs.tree.entries_of file height result
+        ≡ specs.tree.entries_of file height left ++ specs.tree.entries_of file height right
+    }
+{
     match (left, right) {
-        (Node::Leaf(mut entries), Node::Leaf(mut more)) => {
-            entries.append(&mut more);
-            Node::Leaf(entries)
-        }
-        (Node::Branch(mut children), Node::Branch(mut more)) => {
-            more[0].0 = first;
-            children.append(&mut more);
-            Node::Branch(children)
-        }
+        (Node::Leaf(entries), Node::Leaf(more)) => Node::Leaf(merge_leaves(entries, more)),
+        (Node::Branch(children), Node::Branch(more)) => Node::Branch(merge_branches(children, first, more)),
         _ => panic!("two siblings differ in depth"),
     }
 }
 
-/// A root with one child gives way to it.
-fn shorten(node: Node) -> Child {
-    let mut root = loaded(node);
-    loop {
-        let only = match root {
-            Child::Loaded(node) => match *node {
-                Node::Branch(mut children) => {
-                    if children.len() != 1 {
-                        return loaded(Node::Branch(children));
-                    }
-                    children.remove(0).1
-                }
-                leaf => return loaded(leaf),
-            },
-            stored => return stored,
-        };
-        root = only;
-    }
+fn merge_leaves(mut entries: Vec<(Vec<u8>, Vec<u8>)>, mut more: Vec<(Vec<u8>, Vec<u8>)>) -> Vec<(Vec<u8>, Vec<u8>)>
+    requires { length entries + length more ≤ 8186 }
+    ensures { result ≡ entries ++ more }
+{
+    entries.append(&mut more);
+    entries
 }
 
-/// The bytes that a node takes in its page.
-pub fn size(node: &Node) -> usize {
-    let mut size = 3;
-    match node {
-        Node::Leaf(entries) => {
-            for entry in entries {
-                size += 4 + entry.0.len() + entry.1.len();
-            }
-        }
-        Node::Branch(children) => {
-            for child in children {
-                size += 10 + child.0.len();
-            }
-        }
-    }
-    size
+/// The first child of the second branch gets its key back.
+fn merge_branches(
+    mut children: Vec<(Vec<u8>, Child)>,
+    first: Vec<u8>,
+    mut more: Vec<(Vec<u8>, Child)>,
+) -> Vec<(Vec<u8>, Child)>
+    requires some { 0 < length more }
+    requires few { length children + length more ≤ 8186 }
+    ensures { result ≡ children ++ specs.tree.bounded first more }
+{
+    more[0].0 = first;
+    children.append(&mut more);
+    children
 }
