@@ -1,4 +1,4 @@
-//! Tests the store against a plain map, on a disk that crashes, fails and lies as much as D0's `Disk.antt` lets it.
+//! Tests the store against a plain map, on a disk that crashes, fails and lies as much as `commit/specs/Disk.antt` lets it.
 //!
 //! `torture SEEDS [FIRST]` runs that many histories, one per seed. `torture file PATH ENTRIES` times a real file.
 

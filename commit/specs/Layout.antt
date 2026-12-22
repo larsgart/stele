@@ -1,13 +1,8 @@
 -- Where a commit writes, and what a crash may leave of it.
 
 from Rattle.commit.specs.Disk use Bytes, Disk, put
-from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
-    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false, inl, inr, leb, length, ltb, refl, take,
-    true, not, ℕ, ⊤, ◌^◌, ◌&&◌, ◌++◌, ◌+◌, ◌*◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
-from native.List use get_elem?
-from std.List use append-nil, append_assoc
-from std.Path use ap, subst, sym, ◌∙◌
+    Bool, List, [], false, length, true, not, ℕ, ⊤, ◌^◌, ◌+◌, ◌*◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
 
 abbrev pub Pages : Type 0
 Pages = List (ℕ × List ℕ)

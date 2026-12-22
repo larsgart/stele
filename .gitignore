@@ -3,3 +3,4 @@ antt-project.json
 bazel-*
 MODULE.bazel.lock
 rattle
+env.sh

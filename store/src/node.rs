@@ -1,6 +1,6 @@
-//! How a node is laid out in its page: its kind, a count of 2 bytes, and then each entry. An entry of a leaf is its key's size and its value's, of
-//! 2 bytes each, and the two. An entry of a branch is a key's size, the key, and a child's page of 8 bytes. Numbers are
-//! little-endian.
+//! How a node is laid out in its page: its kind, a count of 2 bytes, and then each entry. An entry of a leaf is its
+//! key's size and its value's, of 2 bytes each, and the two. An entry of a branch is a key's size, the key, and a
+//! child's page of 8 bytes. Numbers are little-endian.
 
 use crate::{Error, Result};
 use tree::{Child, Node};

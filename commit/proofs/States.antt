@@ -6,8 +6,8 @@ from Rattle.commit.specs.Layout use
     AreFit, Away, AwayFrom, IsSettled, OldOrNew, Pages, after_commit, flag, lay, spare
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
-    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false, inl, inr, leb, length, ltb, refl, take,
-    not, true, ℕ, ⊤, ◌^◌, ◌&&◌, ◌++◌, ◌+◌, ◌*◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+    Bool, List, None, Option, Some, [], inl, inr, length, refl, not, true, ℕ, ◌+◌, ◌*◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌,
+    ◌⊎◌
 from native.List use get_elem?
 from std.List use append-nil, append_assoc
 from std.Path use ap, subst, sym, ◌∙◌

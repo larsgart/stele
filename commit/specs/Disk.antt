@@ -2,12 +2,8 @@
 -- written there since.
 
 from Prim.Native.Nat use suc, zero
-from RattleGenerated.Prelude use
-    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false, inl, inr, leb, length, ltb, refl, take,
-    true, ℕ, ⊤, ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], cond, false, leb, ℕ, ◌-◌, ◌∷◌, ◌≡◌, ◌⊎◌
 from native.List use get_elem?
-from std.List use append-nil, append_assoc
-from std.Path use ap, subst, sym, ◌∙◌
 
 abbrev pub Bytes : Type 0
 Bytes = ℕ → ℕ

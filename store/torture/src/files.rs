@@ -25,6 +25,7 @@ pub fn run(path: &str, entries: u64) {
     }
     println!("100 commits of one put: {:?}", started.elapsed());
 
+    drop(store);
     let started = Instant::now();
     let mut store = Store::open_file(path).unwrap();
     println!("opened again, with {} entries: {:?}", store.len(), started.elapsed());

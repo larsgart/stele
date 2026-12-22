@@ -10,8 +10,8 @@ from Rattle.commit.crate.needs use
     commit-settle-requires-clause-safe-goal, commit-write-requires-clause-safe-goal
 from Rattle.commit.crate.proofs.States use
     IsHalfway, IsReady, halfway-next, page-safe, ready, spare-safe, switch-safe, switched
-from Rattle.commit.specs.Disk use Bytes, Disk, Leaves, synced, wrote
-from Rattle.commit.specs.Layout use IsSettled, OldOrNew, Pages, after_commit, flag, spare
+from Rattle.commit.specs.Disk use Leaves, synced, wrote
+from Rattle.commit.specs.Layout use IsSettled, after_commit, flag, spare
 from RattleGenerated.Prelude use
     Bool, List, None, Ok, Option, Some, [], false, inl, inr, length, not, refl, true, ℕ, ◌*◌, ◌∷◌, ◌≡◌, ◌⊎◌
 from std.Path use ap, subst, sym, ◌∙◌

@@ -1,10 +1,9 @@
 #!/bin/bash
-# Verifies the D0 program, and then runs it. RATTLE names the folder that holds Rattle's source and toolchain.
+# Verifies the D0 program, and then runs it. RATTLE_HOME is as for the check.sh at the top.
 set -euo pipefail
 cd "$(dirname "$0")/program"
-rattle=${RATTLE:-$HOME/.local/opt/rattle}
-. "$rattle/env.sh"
-ln -sfn "$rattle/src/rattle" rattle
+if [ -f ../../../env.sh ]; then source ../../../env.sh; fi
+ln -sfn "${RATTLE_HOME:?is not set: it has to be the folder of Rattle\'s source}" rattle
 bazel build //:stele
 stele=$(readlink -f bazel-bin/stele)
 
