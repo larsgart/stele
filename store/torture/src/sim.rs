@@ -110,7 +110,7 @@ fn stopped() -> io::Error {
 impl Disk for SimDisk {
     type Error = io::Error;
 
-    fn read(&self, offset: usize, buffer: &mut [u8]) -> io::Result<()> {
+    fn read(&mut self, offset: usize, buffer: &mut [u8]) -> io::Result<()> {
         if self.view.len() < offset + buffer.len() {
             return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
         }

@@ -1,6 +1,6 @@
 load("@rattle//bazel:rules.bzl", "rattle_library")
 
-# Tested, not proved: the real file under the store, which is //engine.
+# Tested, not proved: opening, making and locking the file. //engine is the store, and //file reads and writes.
 rattle_library(
     name = "store",
     proved = False,
@@ -8,6 +8,7 @@ rattle_library(
     deps = [
         "//commit",
         "//engine",
+        "//file",
         "@rattle//library/std",
     ],
 )

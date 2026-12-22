@@ -1,63 +1,51 @@
-//! Where the bytes are kept.
+//! Opening a file, making it and locking it.
 
 use commit::Disk;
+use file::FileError;
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
-
-#[derive(Debug)]
-pub enum FileError {
-    Io(io::Error),
-    /// Another program has the file open, or this one has it open twice.
-    Locked,
-}
-
-impl From<io::Error> for FileError {
-    fn from(error: io::Error) -> FileError {
-        FileError::Io(error)
-    }
-}
+use std::io::ErrorKind;
+use std::marker::Brand;
 
 type Result<T> = std::result::Result<T, FileError>;
 
-pub struct FileDisk {
-    file: File,
+/// A file on disk, whose reads, writes and syncs are proved.
+pub type FileDisk = file::FileDisk<File, Brand>;
+
+/// Opens the file, or makes one whose bytes `format` writes. Nobody else can open it until this is dropped.
+pub fn open_file<F: Fn(&mut FileDisk) -> Result<()>>(path: &str, format: F) -> Result<FileDisk> {
+    let disk = loop {
+        if let Some(file) = open_if_there(path)? {
+            lock(&file)?;
+            break FileDisk::new(file);
+        }
+        if let Some(disk) = create(path, &format)? {
+            break disk;
+        }
+    };
+    // Also if it was there: a run that was killed may have named it, and not have synced that.
+    let folder = File::open(folder_of(path)).map_err(FileError::Io)?;
+    folder.sync_all().map_err(FileError::Io)?;
+    Ok(disk)
 }
 
-impl FileDisk {
-    /// Opens the file, or makes one whose bytes `format` writes. Nobody else can open it until this is dropped.
-    pub fn open<F: Fn(&mut FileDisk) -> Result<()>>(path: &str, format: F) -> Result<FileDisk> {
-        let disk = loop {
-            if let Some(file) = open_if_there(path)? {
-                lock(&file)?;
-                break FileDisk { file };
-            }
-            if let Some(disk) = FileDisk::create(path, &format)? {
-                break disk;
-            }
-        };
-        // Also if it was there: a run that was killed may have named it, and not have synced that.
-        File::open(folder_of(path))?.sync_all()?;
-        Ok(disk)
+/// Writes the file under another name first, so that it has its own only once it is whole. Returns None if somebody
+/// else made it meanwhile.
+fn create<F: Fn(&mut FileDisk) -> Result<()>>(path: &str, format: &F) -> Result<Option<FileDisk>> {
+    let draft = format!("{path}.new");
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true);
+    let file = options.open(draft.as_str()).map_err(FileError::Io)?;
+    lock(&file)?;
+    // Only who holds the draft's lock gives the file its name, so from here on it stays missing.
+    if open_if_there(path)?.is_some() {
+        return Ok(None);
     }
-
-    /// Writes the file under another name first, so that it has its own only once it is whole. Returns None if somebody
-    /// else made it meanwhile.
-    fn create<F: Fn(&mut FileDisk) -> Result<()>>(path: &str, format: &F) -> Result<Option<FileDisk>> {
-        let draft = format!("{path}.new");
-        let mut options = OpenOptions::new();
-        options.read(true).write(true).create(true);
-        let mut disk = FileDisk { file: options.open(draft.as_str())? };
-        lock(&disk.file)?;
-        // Only who holds the draft's lock gives the file its name, so from here on it stays missing.
-        if open_if_there(path)?.is_some() {
-            return Ok(None);
-        }
-        disk.file.set_len(0)?;
-        format(&mut disk)?;
-        disk.sync()?;
-        fs::rename(draft.as_str(), path)?;
-        Ok(Some(disk))
-    }
+    file.set_len(0).map_err(FileError::Io)?;
+    let mut disk = FileDisk::new(file);
+    format(&mut disk)?;
+    disk.sync()?;
+    fs::rename(draft.as_str(), path).map_err(FileError::Io)?;
+    Ok(Some(disk))
 }
 
 fn open_if_there(path: &str) -> Result<Option<File>> {
@@ -66,7 +54,7 @@ fn open_if_there(path: &str) -> Result<Option<File>> {
     match options.open(path) {
         Ok(file) => Ok(Some(file)),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error.into()),
+        Err(error) => Err(FileError::Io(error)),
     }
 }
 
@@ -74,7 +62,7 @@ fn lock(file: &File) -> Result<()> {
     match file.try_lock() {
         Ok(()) => Ok(()),
         Err(TryLockError::WouldBlock) => Err(FileError::Locked),
-        Err(TryLockError::Error(error)) => Err(error.into()),
+        Err(TryLockError::Error(error)) => Err(FileError::Io(error)),
     }
 }
 
@@ -83,26 +71,5 @@ fn folder_of(path: &str) -> &str {
         Some(0) => "/",
         Some(end) => &path[..end],
         None => ".",
-    }
-}
-
-impl Disk for FileDisk {
-    type Error = FileError;
-
-    fn read(&self, offset: usize, buffer: &mut [u8]) -> Result<()> {
-        (&self.file).seek(SeekFrom::Start(offset as u64))?;
-        (&self.file).read_exact(buffer)?;
-        Ok(())
-    }
-
-    fn write(&mut self, offset: usize, bytes: &[u8]) -> Result<()> {
-        self.file.seek(SeekFrom::Start(offset as u64))?;
-        self.file.write_all(bytes)?;
-        Ok(())
-    }
-
-    fn sync(&mut self) -> Result<()> {
-        self.file.sync_all()?;
-        Ok(())
     }
 }

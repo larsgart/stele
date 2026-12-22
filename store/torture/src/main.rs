@@ -89,11 +89,11 @@ fn history(seed: u64, tally: &mut Tally) -> Result<(), String> {
         if store.get(&key).map_err(|e| format!("get: {e:?}"))?.as_ref() != now.get(&key) {
             return Err("get disagrees".into());
         }
-        compare_from(&store, &now, &key, 1 + random.below(40))?;
+        compare_from(&mut store, &now, &key, 1 + random.below(40))?;
 
         if random.chance(8) {
             store.rollback();
-            compare(&store, &durable)?;
+            compare(&mut store, &durable)?;
             continue;
         }
 
@@ -109,8 +109,8 @@ fn history(seed: u64, tally: &mut Tally) -> Result<(), String> {
             if !store.nodes.disk.sync_has_failed() {
                 store.nodes.disk.revive();
             }
-            verify(&store).map_err(|e| format!("after a commit: {e:?}"))?;
-            compare(&store, &durable)?;
+            verify(&mut store).map_err(|e| format!("after a commit: {e:?}"))?;
+            compare(&mut store, &durable)?;
             tally.most_pages = tally.most_pages.max(store.state.tree.pages);
             if !store.nodes.disk.sync_has_failed() && !random.chance(4) {
                 continue;
@@ -130,16 +130,16 @@ fn history(seed: u64, tally: &mut Tally) -> Result<(), String> {
             tally.crashes += 1;
         }
         store = open(disk)?;
-        verify(&store).map_err(|e| format!("after a crash: {e:?}"))?;
+        verify(&mut store).map_err(|e| format!("after a crash: {e:?}"))?;
         if is_in_doubt {
-            if compare(&store, &now).is_ok() {
+            if compare(&mut store, &now).is_ok() {
                 tally.kept_new += 1;
                 durable = now;
             } else {
                 tally.kept_old += 1;
             }
         }
-        compare(&store, &durable).map_err(|e| format!("after a crash: {e}"))?;
+        compare(&mut store, &durable).map_err(|e| format!("after a crash: {e}"))?;
     }
     Ok(())
 }
@@ -149,8 +149,8 @@ fn open(disk: SimDisk) -> Result<Store<SimDisk>, String> {
 }
 
 /// Checks what a program that uses the store can't see. Its transaction has to be over.
-fn verify(store: &Store<SimDisk>) -> Result<(), Error<io::Error>> {
-    let mut unused = find_free(&store.nodes, &store.state.tree)?;
+fn verify(store: &mut Store<SimDisk>) -> Result<(), Error<io::Error>> {
+    let mut unused = find_free(&mut store.nodes, &store.state.tree)?;
     let mut free = store.state.placer.free.clone();
     unused.sort();
     free.sort();
@@ -178,14 +178,14 @@ fn count_loaded(child: &Child) -> usize {
     count
 }
 
-fn compare(store: &Store<SimDisk>, map: &Map) -> Result<(), String> {
+fn compare(store: &mut Store<SimDisk>, map: &Map) -> Result<(), String> {
     if store.len() != map.len() as u64 {
         return Err(format!("it has {} entries, and should have {}", store.len(), map.len()));
     }
     compare_from(store, map, &[], usize::MAX)
 }
 
-fn compare_from(store: &Store<SimDisk>, map: &Map, from: &[u8], limit: usize) -> Result<(), String> {
+fn compare_from(store: &mut Store<SimDisk>, map: &Map, from: &[u8], limit: usize) -> Result<(), String> {
     let found = store.scan(from, limit).map_err(|e| format!("scan: {e:?}"))?;
     let mut at = 0;
     for (key, value) in map.iter() {

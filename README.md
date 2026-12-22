@@ -66,17 +66,22 @@ fn main() -> Result<()> {
 | `codec/` | **proved** | A page gives back the node that was written to it, and can't be taken for another. |
 | `engine/` | **proved** | The store. `get`, `scan`, `put`, `delete`, `rollback` and `commit` do what they should to a sorted map with transactions. After a crash at any moment, opening the file gives the entries from before the commit or from after it. |
 | `commit/` | **proved** | Whenever a crash comes, also halfway through, the file is the old one or the new one, byte for byte. In the old one, only the pages being written may differ. |
-| `store/` | tested | The real file: its lock, and how it is made. |
+| `file/` | **proved** | The real file. Each read, write and sync makes the system call that it should, and does what `commit/` needs of a disk, if the kernel is as assumed below. One that fails, or is cut short, is never taken for done. |
+| `store/` | tested | Opening the file: its lock, and how it is made. |
 | `cli/` | tested | The command line. |
 
 To trust the proofs, read the contracts in `engine/src/store.rt` and `engine/src/open.rt`, and the definitions that they
 use in the `specs/` of each folder. The checker reads `proofs/`.
 
-- **Assumed of a disk** (`commit/specs/Disk.antt`): what was synced stays, a byte never tears within itself, a write
-  damages no other byte, and a read gives what was last written. No sync has failed since the machine started. That
-  `FileDisk` behaves like this isn't proved.
+- **Assumed of the disk** (`commit/specs/Disk.antt`): what was synced stays, a byte never tears within itself, and a
+  write damages no other byte. No sync has failed since the machine started.
+- **Assumed of the kernel** (`file/specs/Calls.antt`): `pwrite64` and `fsync` do that to the file, `pread64` gives what
+  was last written, and nobody else writes to it. This is a precondition of `FileDisk::new`, and nothing checks it.
+  Strictly, only a program that claims its system calls can meet it, and Rattle has no such claim for a file lock yet.
+  `store::open` takes a lock, so it runs the proved code outside the theorem.
 - **Not proved:** that anything ends or succeeds: a proof says what an answer means, not that there is one. Each call is
-  proved from any state that the call before may leave, but no proof runs through a whole program of calls.
+  proved from any state that the call before may leave, but no proof runs through a whole program of calls. `store/`,
+  which opens the file and starts the proved code, isn't proved to meet its preconditions.
 - **Tested** by `check.sh`: 30,000 random histories against a plain map, on a simulated disk that cuts commits off, fails
   syncs, and keeps any mix of the unsynced bytes. Also the command line on real files, with the lock and killed loads.
   Crashes while the file is being made are not simulated.
@@ -85,9 +90,8 @@ use in the `specs/` of each folder. The checker reads `proofs/`.
 
 ## Next
 
-1. Prove `FileDisk` against a model of the system calls.
-2. Typed records, with secondary and unique indexes.
-3. Readers that see a snapshot, and benchmarks against LMDB and SQLite.
+1. Typed records, with secondary and unique indexes.
+2. Readers that see a snapshot, and benchmarks against LMDB and SQLite.
 
 ## License
 

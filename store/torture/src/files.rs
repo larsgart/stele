@@ -26,7 +26,7 @@ pub fn run(path: &str, entries: u64) {
 
     drop(store);
     let started = Instant::now();
-    let store = store::open(path).unwrap();
+    let mut store = store::open(path).unwrap();
     println!("opened again, with {} entries: {:?}", store.len(), started.elapsed());
 
     let mut random = Random::new(1);

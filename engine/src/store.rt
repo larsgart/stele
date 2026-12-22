@@ -55,10 +55,12 @@ pub struct Store<D: Disk> {
 
 impl<D: Disk> Pages for Nodes<D> {
     type Error = Error<D::Error>;
-    ghost file = { λ it. specs.bytes.file_of (D-Disk.state it.disk).view };
+    ghost Kept = { specs.disk.Disk × D-Disk.Claim };
+    ghost kept = { λ it. (D-Disk.state it.disk, D-Disk.claim it.disk) };
+    ghost file = { λ (disk, _). specs.bytes.file_of disk.view };
     ghost may_fail = { λ _. ⊤ };
 
-    fn load(&self, page: u64) -> Result<Node, Error<D::Error>> {
+    fn load(&mut self, page: u64) -> Result<Node, Error<D::Error>> {
         if page >= LIMIT {
             return Err(Error::Corrupt("a page lies outside the file"));
         }
@@ -85,29 +87,39 @@ impl<D: Disk> Store<D> {
         self.state.entries
     }
 
-    pub fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Error<D::Error>>
+    pub fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>, Error<D::Error>>
         ghost world: { specs.stores.World }
-        requires { specs.stores.Works self.now.broken world (D-Disk.state self.now.nodes.disk) self.now.state }
+        requires { specs.stores.Works self.old.broken world (D-Disk.state self.old.nodes.disk) self.old.state }
         ensures finds { (value : _) → result ≡ Ok value → value ≡ specs.map.lookup key.now world.now }
-        ensures whole { (value : _) → result ≡ Ok value → self.now.broken ≡ false }
+        ensures whole { (value : _) → result ≡ Ok value → self.old.broken ≡ false }
+        ensures keeps {
+            (D-Disk.state self.new.nodes.disk ≡ D-Disk.state self.old.nodes.disk)
+            × (self.new.state ≡ self.old.state) × (self.new.broken ≡ self.old.broken)
+        }
+        ensures same { D-Disk.claim self.new.nodes.disk ≡ D-Disk.claim self.old.nodes.disk }
     {
         if self.broken {
             return Err(Error::Broken);
         }
-        nodes::get(&self.state.root, key, &self.nodes)
+        nodes::get(&self.state.root, key, &mut self.nodes)
     }
 
     /// The first entries from this key on, in order, and at most `limit` of them.
-    pub fn scan(&self, from: &[u8], limit: usize) -> Result<Vec<(Vec<u8>, Vec<u8>)>, Error<D::Error>>
+    pub fn scan(&mut self, from: &[u8], limit: usize) -> Result<Vec<(Vec<u8>, Vec<u8>)>, Error<D::Error>>
         ghost world: { specs.stores.World }
-        requires { specs.stores.Works self.now.broken world (D-Disk.state self.now.nodes.disk) self.now.state }
-        ensures { (found : _) → result ≡ Ok found → found ≡ take limit (specs.map.since from.now world.now) }
+        requires { specs.stores.Works self.old.broken world (D-Disk.state self.old.nodes.disk) self.old.state }
+        ensures finds { (found : _) → result ≡ Ok found → found ≡ take limit (specs.map.since from.now world.now) }
+        ensures keeps {
+            (D-Disk.state self.new.nodes.disk ≡ D-Disk.state self.old.nodes.disk)
+            × (self.new.state ≡ self.old.state) × (self.new.broken ≡ self.old.broken)
+        }
+        ensures same { D-Disk.claim self.new.nodes.disk ≡ D-Disk.claim self.old.nodes.disk }
     {
         if self.broken {
             return Err(Error::Broken);
         }
         let mut found = Vec::new();
-        scanning::scan(&self.state.root, from, limit, &mut found, &self.nodes)?;
+        scanning::scan(&self.state.root, from, limit, &mut found, &mut self.nodes)?;
         Ok(found)
     }
 
@@ -127,7 +139,8 @@ impl<D: Disk> Store<D> {
             → specs.stores.Holds (D-Disk.state self.new.nodes.disk) self.new.state world.committed world.now
               ⊎ specs.stores.Holds (D-Disk.state self.new.nodes.disk) self.new.state world.committed world.committed
         }
-        ensures keeps { self.new.nodes ≡ self.old.nodes }
+        ensures keeps { D-Disk.state self.new.nodes.disk ≡ D-Disk.state self.old.nodes.disk }
+        ensures same { D-Disk.claim self.new.nodes.disk ≡ D-Disk.claim self.old.nodes.disk }
     {
         if self.broken {
             return Err(Error::Broken);
@@ -139,7 +152,7 @@ impl<D: Disk> Store<D> {
             return Err(Error::Full);
         }
         self.state.changed = true;
-        match nodes::put_root(self.state.root.take(), key, value, &self.nodes, &mut self.state.replaced) {
+        match nodes::put_root(self.state.root.take(), key, value, &mut self.nodes, &mut self.state.replaced) {
             Ok((root, is_new)) => {
                 self.state.root = Some(root);
                 if is_new {
@@ -170,14 +183,18 @@ impl<D: Disk> Store<D> {
             → specs.stores.Holds (D-Disk.state self.new.nodes.disk) self.new.state world.committed world.now
               ⊎ specs.stores.Holds (D-Disk.state self.new.nodes.disk) self.new.state world.committed world.committed
         }
-        ensures keeps { self.new.nodes ≡ self.old.nodes }
+        ensures keeps { D-Disk.state self.new.nodes.disk ≡ D-Disk.state self.old.nodes.disk }
+        ensures same { D-Disk.claim self.new.nodes.disk ≡ D-Disk.claim self.old.nodes.disk }
     {
+        if self.broken {
+            return Err(Error::Broken);
+        }
         // Without this, it would write the pages on its way again for nothing.
-        if self.get(key)?.is_none() {
+        if nodes::get(&self.state.root, key, &mut self.nodes)?.is_none() {
             return Ok(false);
         }
         self.state.changed = true;
-        match removing::remove_root(self.state.root.take(), key, &self.nodes, &mut self.state.replaced) {
+        match removing::remove_root(self.state.root.take(), key, &mut self.nodes, &mut self.state.replaced) {
             Ok((root, was_there)) => {
                 self.state.root = root;
                 if was_there {
@@ -212,7 +229,7 @@ impl<D: Disk> Store<D> {
         // The disk's `allows` binds every write before it is made, so this also holds for a commit that is killed.
         requires safe {
             (after : _) → specs.stores.Stores after world.committed ⊎ specs.stores.Stores after world.now
-            → D-Disk.allows self.old.nodes.disk after
+            → D-Disk.allows (D-Disk.claim self.old.nodes.disk) after
         }
         ensures done {
             (it : _) → result ≡ Ok it
@@ -221,6 +238,7 @@ impl<D: Disk> Store<D> {
         }
         // Nothing can be read or changed until the file is opened again.
         ensures stops { (error : _) → result ≡ Err error → self.new.broken ≡ true }
+        ensures same { D-Disk.claim self.new.nodes.disk ≡ D-Disk.claim self.old.nodes.disk }
         ensures always {
             self.old.broken ≡ false → (after : _) → specs.disk.Leaves (D-Disk.state self.new.nodes.disk) after
             → specs.stores.Stores after world.committed ⊎ specs.stores.Stores after world.now

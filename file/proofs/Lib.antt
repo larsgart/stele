@@ -1,0 +1,220 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+pub mod Examples
+pub mod Steps
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+from Rattle.file.crate.needs use
+    impl-Disk-for-FileDisk-F-O-read-read_at-requires-goal, impl-Disk-for-FileDisk-F-O-read-invariant_of-self-goal,
+    impl-Disk-for-FileDisk-F-O-read-returns-goal, impl-Disk-for-FileDisk-F-O-write-write_at-requires-goal,
+    impl-Disk-for-FileDisk-F-O-write-invariant_of-self-goal, impl-Disk-for-FileDisk-F-O-write-returns-then-count-len-goal,
+    impl-Disk-for-FileDisk-F-O-write-invariant_of-self-2-goal, impl-Disk-for-FileDisk-F-O-write-returns-goal,
+    impl-Disk-for-FileDisk-F-O-sync-sync_all-requires-goal, impl-Disk-for-FileDisk-F-O-sync-invariant_of-self-goal,
+    impl-Disk-for-FileDisk-F-O-sync-returns-goal
+from Rattle.file.crate.proofs.Steps use
+    failed, filled, kernel-stays, may-now, permits-stays, read-stays, short, step, sync-does, truth-here, was-broken, was-synced, whole, write-does
+from Rattle.file.specs.Calls use after_calls
+from Rattle.std.contracts use fs-status-Metadata-read-Hidden as Hidden
+from Rattle.commit.specs.Disk use broke, synced, tore, wrote
+from RattleGenerated.Prelude use Bool, Err, Ok, Result, cond, false, inl, inr, length, true, ◌≡◌
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+never-both : {A E : Type 0} {a : A} {e : E} → ◌≡◌ {A = Result A E} (Ok a) (Err e) → ⊥
+never-both never = grind only (never)
+
+true-false : true ≡ false → ⊥
+true-false never = grind only (never)
+
+-- ---- Reading
+
+pub impl-Disk-for-FileDisk-F-O-read-read_at-requires {𝓁} : ⦃metadata : Hidden {𝓁}⦄ → impl-Disk-for-FileDisk-F-O-read-read_at-requires-goal {𝓁}
+impl-Disk-for-FileDisk-F-O-read-read_at-requires generics known call now is =
+    may-now generics.F-Logged.allows generics.O-Origin.start generics.O-Origin.allows
+      (generics.F-Logged.file known.args.self.old.file) known.ranges.self-invariant.may call now
+      (inl (length known.args.buffer.old, known.args.offset, is))
+
+pub impl-Disk-for-FileDisk-F-O-read-invariant_of-self {𝓁} : ⦃metadata : Hidden {𝓁}⦄ → impl-Disk-for-FileDisk-F-O-read-invariant_of-self-goal {𝓁}
+impl-Disk-for-FileDisk-F-O-read-invariant_of-self generics known =
+    let file = generics.F-Logged.file in
+    let start = generics.O-Origin.start in
+    let old = file known.args.self.old.file in
+    let new = file known.borrow-read_at-2.new in
+    let did = known.read_at.ensures.value in
+    let same = step start old new did.call did.made ∙ read-stays _ did.call _ _ _ did.is in
+    record {
+      kernel = kernel-stays start old new did.call did.made generics.O-Origin.log known.ranges.self-invariant.kernel;
+      works = λ is. ap (λ d. d.works) same ∙ known.ranges.self-invariant.works is;
+      may = permits-stays start old new did.call did.made generics.F-Logged.allows generics.O-Origin.allows
+        known.ranges.self-invariant.may;
+    }
+
+pub impl-Disk-for-FileDisk-F-O-read-returns {𝓁} : ⦃metadata : Hidden {𝓁}⦄ → impl-Disk-for-FileDisk-F-O-read-returns-goal {𝓁}
+impl-Disk-for-FileDisk-F-O-read-returns generics known =
+    let file = generics.F-Logged.file in
+    let start = generics.O-Origin.start in
+    let old = file known.args.self.old.file in
+    let new = file known.borrow-read_at-2.new in
+    let did = known.read_at.ensures.value in
+    let here = after_calls start old.session.calls in
+    let same = step start old new did.call did.made ∙ read-stays here did.call _ _ _ did.is in
+    record {
+      reads = λ it is. elim known.match-read_at.branch [
+        | inl way ↦ elim way.if-count-len.branch [
+          | inl even ↦
+            known.end-buffer
+            ∙ filled here did.call _ _ _ way.in-Ok.field-0 known.args.buffer.old known.borrow-read_at.new did.is
+              (known.ranges.self-invariant.works known.if-failed.is)
+              (truth-here start old new did.call did.made generics.O-Origin.log known.ranges.self-invariant.kernel)
+              did.gives.0 (sym did.gives.1 ∙ way.in-Ok.is) (even.if-count-len.is ∙ way.len.ensures.value)
+          | inr odd ↦ absurd (never-both (sym is ∙ way.value-is ∙ odd.value-is))
+        ]
+        | inr way ↦ absurd (never-both (sym is ∙ way.value-is))
+      ];
+      keeps = ap (λ it. after_calls start (file it.file).session.calls) known.end-self ∙ same;
+      same = refl;
+    }
+
+-- ---- Writing
+
+pub impl-Disk-for-FileDisk-F-O-write-write_at-requires {𝓁} : ⦃metadata : Hidden {𝓁}⦄ → impl-Disk-for-FileDisk-F-O-write-write_at-requires-goal {𝓁}
+impl-Disk-for-FileDisk-F-O-write-write_at-requires generics known call now is =
+    may-now generics.F-Logged.allows generics.O-Origin.start generics.O-Origin.allows
+      (generics.F-Logged.file known.args.self.old.file) known.ranges.self-invariant.may call now
+      (inr (inr (record {
+        bytes = known.args.bytes.now; offset = known.args.offset; is = is; safe = known.requires.safe;
+      })))
+
+pub impl-Disk-for-FileDisk-F-O-write-invariant_of-self {𝓁} : ⦃metadata : Hidden {𝓁}⦄ → impl-Disk-for-FileDisk-F-O-write-invariant_of-self-goal {𝓁}
+impl-Disk-for-FileDisk-F-O-write-invariant_of-self generics known =
+    let file = generics.F-Logged.file in
+    let start = generics.O-Origin.start in
+    let old = file known.args.self.old.file in
+    let new = file known.borrow-write_at.new in
+    let did = known.write_at.ensures.value in
+    record {
+      kernel = kernel-stays start old new did.call did.made generics.O-Origin.log known.ranges.self-invariant.kernel;
+      works = λ never. absurd (grind only (never));
+      may = permits-stays start old new did.call did.made generics.F-Logged.allows generics.O-Origin.allows
+        known.ranges.self-invariant.may;
+    }
+
+pub impl-Disk-for-FileDisk-F-O-write-returns-then-count-len {𝓁} : ⦃metadata : Hidden {𝓁}⦄ → impl-Disk-for-FileDisk-F-O-write-returns-then-count-len-goal {𝓁}
+impl-Disk-for-FileDisk-F-O-write-returns-then-count-len generics known =
+    let file = generics.F-Logged.file in
+    let start = generics.O-Origin.start in
+    let old = file known.args.self.old.file in
+    let new = file known.borrow-write_at.new in
+    let did = known.write_at.ensures.value in
+    let here = after_calls start old.session.calls in
+    let offset = known.args.offset in
+    let bytes = known.args.bytes.now in
+    let does = step start old new did.call did.made ∙ write-does here did.call _ offset bytes did.is in
+    let on = λ (it : Bool). cond it (wrote offset bytes here) (tore offset bytes here) in
+    let torn = short did.call.result bytes known.in-Ok.field-0 (sym did.gives ∙ known.in-Ok.is)
+      (λ it. known.if-count-len.is (it ∙ sym known.len.ensures.value)) in
+    record {
+      done = λ _ never. absurd (never-both (sym never));
+      fails = λ _ _. ap (λ it. after_calls start (file it.file).session.calls) known.end-self ∙ does ∙ ap on torn;
+      same = refl;
+    }
+
+pub impl-Disk-for-FileDisk-F-O-write-invariant_of-self-2 {𝓁} : ⦃metadata : Hidden {𝓁}⦄ → impl-Disk-for-FileDisk-F-O-write-invariant_of-self-2-goal {𝓁}
+impl-Disk-for-FileDisk-F-O-write-invariant_of-self-2 generics known =
+    let file = generics.F-Logged.file in
+    let start = generics.O-Origin.start in
+    let old = file known.args.self.old.file in
+    let new = file known.borrow-write_at.new in
+    let did = known.write_at.ensures.value in
+    let here = after_calls start old.session.calls in
+    let offset = known.args.offset in
+    let bytes = known.args.bytes.now in
+    let does = step start old new did.call did.made ∙ write-does here did.call _ offset bytes did.is in
+    let on = λ (it : Bool). cond it (wrote offset bytes here) (tore offset bytes here) in
+    record {
+      kernel = kernel-stays start old new did.call did.made generics.O-Origin.log known.ranges.self-invariant.kernel;
+      works = λ is. elim known.match-write_at.branch [
+        | inl way ↦
+          let full = whole did.call.result bytes way.in-Ok.field-0 (sym did.gives ∙ way.in-Ok.is)
+            (way.if-count-len.is ∙ way.len.ensures.value) in
+          ap (λ d. d.works) (does ∙ ap on full) ∙ known.requires.works
+        | inr way ↦ absurd (true-false (sym way.self-failed-is ∙ is))
+      ];
+      may = permits-stays start old new did.call did.made generics.F-Logged.allows generics.O-Origin.allows
+        known.ranges.self-invariant.may;
+    }
+
+pub impl-Disk-for-FileDisk-F-O-write-returns {𝓁} : ⦃metadata : Hidden {𝓁}⦄ → impl-Disk-for-FileDisk-F-O-write-returns-goal {𝓁}
+impl-Disk-for-FileDisk-F-O-write-returns generics known =
+    let file = generics.F-Logged.file in
+    let start = generics.O-Origin.start in
+    let old = file known.args.self.old.file in
+    let new = file known.borrow-write_at.new in
+    let did = known.write_at.ensures.value in
+    let here = after_calls start old.session.calls in
+    let offset = known.args.offset in
+    let bytes = known.args.bytes.now in
+    let does = step start old new did.call did.made ∙ write-does here did.call _ offset bytes did.is in
+    let on = λ (it : Bool). cond it (wrote offset bytes here) (tore offset bytes here) in
+    let ends = ap (λ it. after_calls start (file it.file).session.calls) known.end-self ∙ does in
+    record {
+      done = λ it is. elim known.match-write_at.branch [
+        | inl way ↦
+          ends ∙ ap on (whole did.call.result bytes way.in-Ok.field-0 (sym did.gives ∙ way.in-Ok.is)
+            (way.if-count-len.is ∙ way.len.ensures.value))
+        | inr way ↦ absurd (never-both (sym is ∙ way.value-is))
+      ];
+      fails = λ it is. elim known.match-write_at.branch [
+        | inl way ↦ absurd (never-both (sym way.value-is ∙ is))
+        | inr way ↦ ends ∙ ap on (failed did.call.result bytes way.in-Err.field-0 (sym did.gives ∙ way.in-Err.is))
+      ];
+      same = refl;
+    }
+
+-- ---- Syncing
+
+pub impl-Disk-for-FileDisk-F-O-sync-sync_all-requires {𝓁} : ⦃metadata : Hidden {𝓁}⦄ → impl-Disk-for-FileDisk-F-O-sync-sync_all-requires-goal {𝓁}
+impl-Disk-for-FileDisk-F-O-sync-sync_all-requires generics known call now is =
+    may-now generics.F-Logged.allows generics.O-Origin.start generics.O-Origin.allows
+      (generics.F-Logged.file known.args.self.old.file) known.ranges.self-invariant.may call now (inr (inl is))
+
+pub impl-Disk-for-FileDisk-F-O-sync-invariant_of-self {𝓁} : ⦃metadata : Hidden {𝓁}⦄ → impl-Disk-for-FileDisk-F-O-sync-invariant_of-self-goal {𝓁}
+impl-Disk-for-FileDisk-F-O-sync-invariant_of-self generics known =
+    let file = generics.F-Logged.file in
+    let start = generics.O-Origin.start in
+    let old = file known.args.self.old.file in
+    let new = file known.borrow-sync_all.new in
+    let did = known.sync_all.ensures.value in
+    let here = after_calls start old.session.calls in
+    let does = step start old new did.call did.made ∙ sync-does here did.call _ did.is in
+    record {
+      kernel = kernel-stays start old new did.call did.made generics.O-Origin.log known.ranges.self-invariant.kernel;
+      works = λ is. elim known.match-sync_all.branch [
+        | inl way ↦
+          ap (λ d. d.works) (does ∙ was-synced here did.call.result (sym did.gives ∙ way.in-Ok.is)) ∙ known.requires
+        | inr way ↦ absurd (true-false (sym way.self-failed-is ∙ is))
+      ];
+      may = permits-stays start old new did.call did.made generics.F-Logged.allows generics.O-Origin.allows
+        known.ranges.self-invariant.may;
+    }
+
+pub impl-Disk-for-FileDisk-F-O-sync-returns {𝓁} : ⦃metadata : Hidden {𝓁}⦄ → impl-Disk-for-FileDisk-F-O-sync-returns-goal {𝓁}
+impl-Disk-for-FileDisk-F-O-sync-returns generics known =
+    let file = generics.F-Logged.file in
+    let start = generics.O-Origin.start in
+    let old = file known.args.self.old.file in
+    let new = file known.borrow-sync_all.new in
+    let did = known.sync_all.ensures.value in
+    let here = after_calls start old.session.calls in
+    let does = step start old new did.call did.made ∙ sync-does here did.call _ did.is in
+    let ends = ap (λ it. after_calls start (file it.file).session.calls) known.end-self ∙ does in
+    record {
+      done = λ it is. elim known.match-sync_all.branch [
+        | inl way ↦ ends ∙ was-synced here did.call.result (sym did.gives ∙ way.in-Ok.is)
+        | inr way ↦ absurd (never-both (sym is ∙ way.value-is))
+      ];
+      fails = λ it is. elim known.match-sync_all.branch [
+        | inl way ↦ absurd (never-both (sym way.value-is ∙ is))
+        | inr way ↦ ends ∙ was-broken here did.call.result (sym did.gives ∙ way.in-Err.is)
+      ];
+      same = refl;
+    }

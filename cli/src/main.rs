@@ -98,6 +98,8 @@ fn explain(error: Error) -> String {
         Error::TooLarge => "a key may have 512 bytes, and a value 1,024".to_string(),
         Error::Full => "the file is full".to_string(),
         Error::Disk(FileError::Locked) => "another program has the store open".to_string(),
+        Error::Disk(FileError::Short) => "the file ends too early, or the disk is full".to_string(),
+        Error::Disk(FileError::Stopped) => "the disk failed. Open the store again".to_string(),
         Error::Broken => "a commit failed. Open the store again".to_string(),
     }
 }

@@ -21,7 +21,7 @@ from Rattle.engine.crate.needs use
     open-walk-returns-clause-marks-goal,
     open-walk_all-walk-requires-clause-sound-goal,
     open-walk_all-loop-at-preserved-goal,
-    open-find_free-returns-goal,
+    open-find_free-returns-clause-finds-goal,
     store-impl-Pages-for-Nodes-D-load-returns-goal, store-describe-returns-clause-says-goal,
     store-impl-Store-D-put-returns-clause-puts-goal,
     store-impl-Store-D-put-returns-clause-fails-goal,
@@ -64,7 +64,7 @@ from Rattle.codec.specs.Lemmas use parsed
 from Rattle.engine.specs.Place use AllPlaced, Placed, PlacedUnder, avail, hit
 from Rattle.tree.specs.Tree use
     Children, CountsDown, Each, Entries, IsRoot, IsSound, count, node_of, root_entries, root_uses, total, under, uses
-from Rattle.tree.specs.Map use Key, put, remove
+from Rattle.tree.specs.Map use Key, lookup, put, remove
 from Rattle.engine.types use Tree, store-Store as Store
 from Rattle.tree.types use
     Branch, Leaf, Loaded, Stored, nodes-Child as Child, nodes-Node as Node, nodes-Node-Branch-pair-list-back as copy
@@ -237,10 +237,13 @@ lay_out_all-returns ghosts known new is =
 
 -- ---- The store
 
+both-same : {A B : Type 0} {a c : A} {b d : B} → a ≡ c → b ≡ d → ◌≡◌ {A = A × B} (a, b) (c, d)
+both-same one two = grind only (one, two)
+
 pub store-impl-Pages-for-Nodes-D-load-returns {𝓁} : store-impl-Pages-for-Nodes-D-load-returns-goal {𝓁}
 store-impl-Pages-for-Nodes-D-load-returns generics known = record {
   reads = λ node is.
-    let view = (generics.D-Disk.state known.args.self.now.disk).view in
+    let view = (generics.D-Disk.state known.args.self.old.disk).view in
     elim known.match-decode.branch [
       | inl way ↦
         let same : way.in-Some.field-0 ≡ node = grind only (way.value-is, is) in
@@ -255,6 +258,9 @@ store-impl-Pages-for-Nodes-D-load-returns generics known = record {
       | inr way ↦ absurd (grind only (way.value-is, is))
     ];
   fails = λ _ _. tt;
+  keeps =
+    ap (λ it. (generics.D-Disk.state it.disk, generics.D-Disk.claim it.disk)) known.end-self
+    ∙ both-same known.read.ensures.keeps known.read.ensures.same;
 }
 
 pub store-impl-Store-D-put-returns-clause-puts {𝓁} : store-impl-Store-D-put-returns-clause-puts-goal {𝓁}
@@ -293,12 +299,14 @@ store-impl-Store-D-put-returns-clause-puts generics ghosts known done is =
               let its = gone.self-state-entries-is in
               omega only (counts, before, sizes, after, is, its)
           ] in
-        let nodes-is : new.nodes ≡ known.args.self.old.nodes = ap (λ it. it.nodes) known.end-self in
-        let state-is : new.state ≡ changed_to old (Some way.in-Ok.field-0.0) known.borrow-put_root.new entries = ap (λ it. it.state) known.end-self ∙ way.self-state-is in
+        let nodes-is : state new.nodes.disk ≡ d =
+          ap (λ it. state it.nodes.disk) known.end-self
+          ∙ ap (λ (it : _ × _). it.0) known.put_root.ensures.keeps in
+        let state-is : new.state ≡ changed_to old (Some way.in-Ok.field-0.0) known.borrow-put_root-2.new entries = ap (λ it. it.state) known.end-self ∙ way.self-state-is in
         (ap (λ it. it.broken) known.end-self ∙ known.if-broken.is,
           subst (λ it. Holds (state new.nodes.disk) it world.committed (put key value world.now)) (sym state-is)
-          (subst (λ it. Holds (state it.disk) (changed_to old (Some way.in-Ok.field-0.0) known.borrow-put_root.new entries) world.committed (put key value world.now)) (sym nodes-is)
-            (holds-changed world d old height (Some way.in-Ok.field-0.0) known.borrow-put_root.new entries
+          (subst (λ it. Holds it (changed_to old (Some way.in-Ok.field-0.0) known.borrow-put_root-2.new entries) world.committed (put key value world.now)) (sym nodes-is)
+            (holds-changed world d old height (Some way.in-Ok.field-0.0) known.borrow-put_root-2.new entries
               (put key value world.now) here sound (holds ∙ all) many
               (λ p. balance p ∙ ap (λ it. root_uses file world.height it p + count old.replaced p) was))))
       | inr way ↦ absurd (grind only (way.value-2-is, is))
@@ -317,10 +325,12 @@ store-impl-Store-D-put-returns-clause-fails generics ghosts known error is whole
       | inr way ↦
         let fine : known.args.self.old.broken ≡ false = sym (ap (λ it. it.broken) known.end-self) ∙ whole in
         let here = known.requires fine in
-        let nodes-is : new.nodes ≡ known.args.self.old.nodes = ap (λ it. it.nodes) known.end-self in
+        let nodes-is : state new.nodes.disk ≡ d =
+          ap (λ it. state it.nodes.disk) known.end-self
+          ∙ ap (λ (it : _ × _). it.0) known.put_root.ensures.keeps in
         let state-is : new.state ≡ undone old = ap (λ it. it.state) known.end-self ∙ way.self-state-is ∙ way.undo.ensures.value in
         inr (subst (λ it. Holds (state new.nodes.disk) it world.committed world.committed) (sym state-is)
-          (subst (λ it. Holds (state it.disk) (undone old) world.committed world.committed) (sym nodes-is)
+          (subst (λ it. Holds it (undone old) world.committed world.committed) (sym nodes-is)
             (holds-undone world d old here)))
     ]
 
@@ -332,9 +342,9 @@ store-impl-Store-D-delete-remove_root-requires-clause-same generics ghosts known
     let d = state known.args.self.old.nodes.disk in
     let old = known.args.self.old.state in
     let new = known.args.self.new in
-    let fine : known.args.self.old.broken ≡ false = known.get.ensures.whole known.in_ok-get.field-0 known.in_ok-get.is in
+    let fine : known.args.self.old.broken ≡ false = known.if-broken.is in
     let here = known.requires fine in
-    ap file_of here.same
+    ap (λ (it : _ × _). file_of it.0.view) known.get.ensures.keeps ∙ ap file_of here.same
 
 pub store-impl-Store-D-delete-remove_root-requires-clause-sound {𝓁} : store-impl-Store-D-delete-remove_root-requires-clause-sound-goal {𝓁}
 store-impl-Store-D-delete-remove_root-requires-clause-sound generics ghosts known =
@@ -344,7 +354,7 @@ store-impl-Store-D-delete-remove_root-requires-clause-sound generics ghosts know
     let d = state known.args.self.old.nodes.disk in
     let old = known.args.self.old.state in
     let new = known.args.self.new in
-    let fine : known.args.self.old.broken ≡ false = known.get.ensures.whole known.in_ok-get.field-0 known.in_ok-get.is in
+    let fine : known.args.self.old.broken ≡ false = known.if-broken.is in
     let here = known.requires fine in
     root-sound world d old known.take.result here known.take.ensures.value
 
@@ -356,7 +366,7 @@ store-impl-Store-D-delete-returns-clause-removes generics ghosts known done is =
     let d = state known.args.self.old.nodes.disk in
     let old = known.args.self.old.state in
     let new = known.args.self.new in
-    let fine : known.args.self.old.broken ≡ false = known.get.ensures.whole known.in_ok-get.field-0 known.in_ok-get.is in
+    let fine : known.args.self.old.broken ≡ false = known.if-broken.is in
     let here = known.requires fine in
     let key = known.args.key.now in
     elim known.match-remove_root.branch [
@@ -383,12 +393,14 @@ store-impl-Store-D-delete-returns-clause-removes generics ghosts known done is =
               let its = gone.self-state-entries-is in
               omega only (counts, before, sizes, after, is, its)
           ] in
-        let nodes-is : new.nodes ≡ known.args.self.old.nodes = ap (λ it. it.nodes) known.end-self in
-        let state-is : new.state ≡ changed_to old way.in-Ok.field-0.0 known.borrow-remove_root.new entries = ap (λ it. it.state) known.end-self ∙ way.self-state-is in
+        let nodes-is : state new.nodes.disk ≡ d =
+          ap (λ it. state it.nodes.disk) known.end-self
+          ∙ ap (λ (it : _ × _). it.0) known.remove_root.ensures.keeps ∙ ap (λ (it : _ × _). it.0) known.get.ensures.keeps in
+        let state-is : new.state ≡ changed_to old way.in-Ok.field-0.0 known.borrow-remove_root-2.new entries = ap (λ it. it.state) known.end-self ∙ way.self-state-is in
         (ap (λ it. it.broken) known.end-self ∙ fine,
           subst (λ it. Holds (state new.nodes.disk) it world.committed (remove key world.now)) (sym state-is)
-          (subst (λ it. Holds (state it.disk) (changed_to old way.in-Ok.field-0.0 known.borrow-remove_root.new entries) world.committed (remove key world.now)) (sym nodes-is)
-            (holds-changed world d old height way.in-Ok.field-0.0 known.borrow-remove_root.new entries
+          (subst (λ it. Holds it (changed_to old way.in-Ok.field-0.0 known.borrow-remove_root-2.new entries) world.committed (remove key world.now)) (sym nodes-is)
+            (holds-changed world d old height way.in-Ok.field-0.0 known.borrow-remove_root-2.new entries
               (remove key world.now) here sound (holds ∙ all) many
               (λ p. balance p ∙ ap (λ it. root_uses file world.height it p + count old.replaced p) was))))
       | inr way ↦ absurd (grind only (way.value-2-is, is))
@@ -407,10 +419,12 @@ store-impl-Store-D-delete-returns-clause-fails generics ghosts known error is wh
       | inr way ↦
         let fine : known.args.self.old.broken ≡ false = sym (ap (λ it. it.broken) known.end-self) ∙ whole in
         let here = known.requires fine in
-        let nodes-is : new.nodes ≡ known.args.self.old.nodes = ap (λ it. it.nodes) known.end-self in
+        let nodes-is : state new.nodes.disk ≡ d =
+          ap (λ it. state it.nodes.disk) known.end-self
+          ∙ ap (λ (it : _ × _). it.0) known.remove_root.ensures.keeps ∙ ap (λ (it : _ × _). it.0) known.get.ensures.keeps in
         let state-is : new.state ≡ undone old = ap (λ it. it.state) known.end-self ∙ way.self-state-is ∙ way.undo.ensures.value in
         inr (subst (λ it. Holds (state new.nodes.disk) it world.committed world.committed) (sym state-is)
-          (subst (λ it. Holds (state it.disk) (undone old) world.committed world.committed) (sym nodes-is)
+          (subst (λ it. Holds it (undone old) world.committed world.committed) (sym nodes-is)
             (holds-undone world d old here)))
     ]
 
@@ -422,7 +436,7 @@ store-impl-Store-D-delete-returns-clause-tells generics ghosts known done is =
     let d = state known.args.self.old.nodes.disk in
     let old = known.args.self.old.state in
     let new = known.args.self.new in
-    let fine : known.args.self.old.broken ≡ false = known.get.ensures.whole known.in_ok-get.field-0 known.in_ok-get.is in
+    let fine : known.args.self.old.broken ≡ false = known.if-broken.is in
     let here = known.requires fine in
     elim known.match-remove_root.branch [
       | inl way ↦
@@ -442,7 +456,7 @@ store-impl-Store-D-delete-overflow_sub-entries generics ghosts known =
     let d = state known.args.self.old.nodes.disk in
     let old = known.args.self.old.state in
     let new = known.args.self.new in
-    let fine : known.args.self.old.broken ≡ false = known.get.ensures.whole known.in_ok-get.field-0 known.in_ok-get.is in
+    let fine : known.args.self.old.broken ≡ false = known.if-broken.is in
     let here = known.requires fine in
     let now = entries-now world d old known.take.result here known.take.ensures.value in
     let one : Bool → ℕ = λ it. cond it 1 0 in
@@ -460,15 +474,19 @@ store-impl-Store-D-delete-returns-then-is_none-clause-removes generics ghosts kn
     let d = state known.args.self.old.nodes.disk in
     let old = known.args.self.old.state in
     let new = known.args.self.new in
-    let fine : known.args.self.old.broken ≡ false = known.get.ensures.whole known.in_ok-get.field-0 known.in_ok-get.is in
+    let fine : known.args.self.old.broken ≡ false = known.if-broken.is in
     let here = known.requires fine in
     let key = known.args.key.now in
-    let found = known.get.ensures.finds known.in_ok-get.field-0 known.in_ok-get.is in
+    let found = known.get.ensures.finds known.in_ok-get.field-0 known.in_ok-get.is
+      ∙ ap (λ it. lookup key (root_entries (file_of it) world.height old.root)) here.same
+      ∙ ap (lookup key) (entries-now world d old old.root here refl) in
     let none : known.in_ok-get.field-0 ≡ None = grind only (known.is_none.ensures.value, known.if-is_none.is) in
     let same : world.now ≡ remove key world.now = sym (remove-absent key world.now (sym found ∙ none)) in
     subst (λ it. (it.broken ≡ false) × Holds (state it.nodes.disk) it.state world.committed (remove key world.now))
       (sym known.end-self)
-      (fine, subst (Holds d old world.committed) same here.holds)
+      (fine, subst (λ it. Holds it old world.committed (remove key world.now))
+        (sym (ap (λ (it : _ × _). it.0) known.get.ensures.keeps))
+        (subst (Holds d old world.committed) same here.holds))
 
 pub store-impl-Store-D-delete-returns-then-is_none-clause-tells {𝓁} : store-impl-Store-D-delete-returns-then-is_none-clause-tells-goal {𝓁}
 store-impl-Store-D-delete-returns-then-is_none-clause-tells generics ghosts known done is =
@@ -478,8 +496,11 @@ store-impl-Store-D-delete-returns-then-is_none-clause-tells generics ghosts know
     let d = state known.args.self.old.nodes.disk in
     let old = known.args.self.old.state in
     let new = known.args.self.new in
+    let here = known.requires known.if-broken.is in
     let key = known.args.key.now in
-    let found = known.get.ensures.finds known.in_ok-get.field-0 known.in_ok-get.is in
+    let found = known.get.ensures.finds known.in_ok-get.field-0 known.in_ok-get.is
+      ∙ ap (λ it. lookup key (root_entries (file_of it) world.height old.root)) here.same
+      ∙ ap (lookup key) (entries-now world d old old.root here refl) in
     let none : known.in_ok-get.field-0 ≡ None = grind only (known.is_none.ensures.value, known.if-is_none.is) in
     let same : remove key world.now ≡ world.now = remove-absent key world.now (sym found ∙ none) in
     let sizes = ap length same in
@@ -495,10 +516,11 @@ store-impl-Store-D-rollback-returns-clause-undoes generics ghosts known fine =
     let old = known.args.self.old.state in
     let new = known.args.self.new in
     let here = known.requires fine in
-    let nodes-is : new.nodes ≡ known.args.self.old.nodes = ap (λ it. it.nodes) known.end-self in
+    let nodes-is : state new.nodes.disk ≡ d =
+          ap (λ it. state it.nodes.disk) known.end-self in
     let state-is : new.state ≡ undone old = ap (λ it. it.state) known.end-self ∙ known.undo.ensures.value in
     subst (λ it. Holds (state new.nodes.disk) it world.committed world.committed) (sym state-is)
-          (subst (λ it. Holds (state it.disk) (undone old) world.committed world.committed) (sym nodes-is)
+          (subst (λ it. Holds it (undone old) world.committed world.committed) (sym nodes-is)
         (holds-undone world d old here))
 
 pub store-impl-Store-D-commit-returns-then-not-changed-clause-always {𝓁} : store-impl-Store-D-commit-returns-then-not-changed-clause-always-goal {𝓁}
@@ -785,17 +807,18 @@ open-walk_all-loop-at-preserved generics ghosts known =
     let children = known.args.children.now in
     let at = known.loop-at.at in
     let next : known.at.result ≡ suc at = let step = known.at.is in omega only (step) in
-    (known.walk.ensures.keeps ∙ known.loop-at.invariant.0, λ p.
+    (known.walk.ensures.reads ∙ known.loop-at.invariant.0, known.walk.ensures.claims ∙ known.loop-at.invariant.1,
+      known.walk.ensures.keeps ∙ known.loop-at.invariant.2, λ p.
       let many : Child → ℕ = λ child. uses file height child p in
-      let was = known.loop-at.invariant.1 p in
+      let was = known.loop-at.invariant.3 p in
       let here = total-next many children at known.element-children.value known.element-children.is in
       let own = ap many known.in-Stored.is in
       let step = known.walk.ensures.marks known.in_ok-walk.field-0 known.in_ok-walk.is p in
       let moved = ap (λ n. total many (drop n children)) next in
       omega only (was, here, own, step, moved))
 
-pub open-find_free-returns {𝓁} : open-find_free-returns-goal {𝓁}
-open-find_free-returns generics ghosts known free is =
+pub open-find_free-returns-clause-finds {𝓁} : open-find_free-returns-clause-finds-goal {𝓁}
+open-find_free-returns-clause-finds generics ghosts known free is =
     let file = ghosts.file in
     let height = ghosts.height in
     let tree = known.args.tree.now in
@@ -850,8 +873,9 @@ open-impl-Store-D-open-find_free-free-requires-clause-sound generics ghosts know
     let page : known.deref-2.result.now ≡ disk_read (spare (not is.selector)) 4096 ghosts.bytes =
       known.deref-2.ensures.value ∙ sym known.deref_mut-2.ensures.after
       ∙ known.read-2.ensures.reads known.in-Ok-read-2.field-0 known.in-Ok-read-2.is
-      ∙ ap (λ n. disk_read known.if-selector.value n (state disk).view)
+      ∙ ap (λ n. disk_read known.if-selector.value n (state known.borrow-read.new).view)
           (ap length known.deref_mut-2.ensures.before ∙ known.vec!from_zero-page.ensures.len)
+      ∙ ap (λ (it : Disk). disk_read known.if-selector.value 4096 it.view) known.read.ensures.keeps
       ∙ ap (λ n. disk_read n 4096 (state disk).view) at ∙ ap (disk_read (spare (not is.selector)) 4096) view in
     let tree : known.in-Some.field-0 ≡ is.tree =
       one-tree known.deref-2.result.now known.in-Some.field-0 is.tree
@@ -883,8 +907,9 @@ open-impl-Store-D-open-find_free-free-requires-clause-once generics ghosts known
     let page : known.deref-2.result.now ≡ disk_read (spare (not is.selector)) 4096 ghosts.bytes =
       known.deref-2.ensures.value ∙ sym known.deref_mut-2.ensures.after
       ∙ known.read-2.ensures.reads known.in-Ok-read-2.field-0 known.in-Ok-read-2.is
-      ∙ ap (λ n. disk_read known.if-selector.value n (state disk).view)
+      ∙ ap (λ n. disk_read known.if-selector.value n (state known.borrow-read.new).view)
           (ap length known.deref_mut-2.ensures.before ∙ known.vec!from_zero-page.ensures.len)
+      ∙ ap (λ (it : Disk). disk_read known.if-selector.value 4096 it.view) known.read.ensures.keeps
       ∙ ap (λ n. disk_read n 4096 (state disk).view) at ∙ ap (disk_read (spare (not is.selector)) 4096) view in
     let tree : known.in-Some.field-0 ≡ is.tree =
       one-tree known.deref-2.result.now known.in-Some.field-0 is.tree
@@ -918,8 +943,9 @@ open-impl-Store-D-open-returns-clause-opens generics ghosts known store done =
     let page : known.deref-2.result.now ≡ disk_read (spare (not is.selector)) 4096 ghosts.bytes =
       known.deref-2.ensures.value ∙ sym known.deref_mut-2.ensures.after
       ∙ known.read-2.ensures.reads known.in-Ok-read-2.field-0 known.in-Ok-read-2.is
-      ∙ ap (λ n. disk_read known.if-selector.value n (state disk).view)
+      ∙ ap (λ n. disk_read known.if-selector.value n (state known.borrow-read.new).view)
           (ap length known.deref_mut-2.ensures.before ∙ known.vec!from_zero-page.ensures.len)
+      ∙ ap (λ (it : Disk). disk_read known.if-selector.value 4096 it.view) known.read.ensures.keeps
       ∙ ap (λ n. disk_read n 4096 (state disk).view) at ∙ ap (disk_read (spare (not is.selector)) 4096) view in
     let tree : known.in-Some.field-0 ≡ is.tree =
       one-tree known.deref-2.result.now known.in-Some.field-0 is.tree
@@ -931,7 +957,7 @@ open-impl-Store-D-open-returns-clause-opens generics ghosts known store done =
     let free = known.in_ok-free.field-0 in
     let found = subst
       (λ it. (p : ℕ) → root_uses file is.has.height (root_of it) p + (count free p + past it.pages p) ≡ is_node p) tree
-      (known.find_free-free.ensures.value free known.in_ok-free.is) in
+      (known.find_free-free.ensures.finds free known.in_ok-free.is) in
     let open_now = opened d ghosts.bytes entries is free
       (ap (λ (it : Disk). it.works) sync ∙ known.requires.works)
       (λ p. ap (λ (it : Disk). it.may p) sync ∙ ap (λ (it : Disk). it.view p ∷ []) (sym sync)) view found in
@@ -953,5 +979,12 @@ open-impl-Store-D-open-returns-clause-opens generics ghosts known store done =
       (λ it. IsOpen d known.selector.result own known.child_of.result
         (record { free = free; pages = own.pages; written = known.new.result }) it own.entries entries entries)
       (sym known.new-2.ensures.value) four in
+    let still : state known.borrow-find_free.new.disk ≡ d =
+      known.find_free-free.ensures.reads ∙ known.read-2.ensures.keeps ∙ known.read.ensures.keeps in
+    let six = subst
+      (λ it. IsOpen it known.selector.result own known.child_of.result
+        (record { free = free; pages = own.pages; written = known.new.result }) known.new-2.result own.entries entries
+        entries)
+      (sym still) five in
     subst (λ (it : Store generics.D.Value). (it.broken ≡ false) × Holds (state it.nodes.disk) it.state entries entries)
-      (ok-same done) (refl, (five, λ _. refl))
+      (ok-same done) (refl, (six, λ _. refl))

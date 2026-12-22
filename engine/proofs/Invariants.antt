@@ -46,7 +46,7 @@ store-impl-Store-D-put _ ghosts = record {
 
 abbrev pub store-impl-Store-D-delete {𝓁} : (generics : _) → (ghosts : _) → store-impl-Store-D-delete-given {𝓁} generics ghosts
 store-impl-Store-D-delete _ ghosts = record {
-  get-ghosts = record { world = ghosts.world };
+  get-ghosts = record { height = ghosts.world.height };
   remove_root-ghosts = record { file = file_of ghosts.world.bytes; height = ghosts.world.height };
 }
 
@@ -71,10 +71,12 @@ abbrev pub open-walk {𝓁} : (generics : _) → (ghosts : _) → open-walk-give
 open-walk _ ghosts = record { walk_all-ghosts = λ _. record { file = ghosts.file; height = pred ghosts.height } }
 
 abbrev pub open-walk_all {𝓁} : (generics : _) → (ghosts : _) → open-walk_all-given {𝓁, _} generics ghosts
-open-walk_all _ ghosts = record {
+open-walk_all generics ghosts = record {
   walk-ghosts = λ _. record { file = ghosts.file; height = ghosts.height };
   loop-at = λ now.
-    (length now.used.old ≡ length now.args.used.old)
+    (generics.D-Disk.state now.nodes.old.disk ≡ generics.D-Disk.state now.args.nodes.old.disk)
+    × (generics.D-Disk.claim now.nodes.old.disk ≡ generics.D-Disk.claim now.args.nodes.old.disk)
+    × (length now.used.old ≡ length now.args.used.old)
     × ((p : ℕ)
       → marked now.used.old p + total (λ child. uses ghosts.file ghosts.height child p) (drop now.at now.children.now)
         ≡ marked now.args.used.old p + total (λ child. uses ghosts.file ghosts.height child p) now.children.now);

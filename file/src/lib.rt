@@ -1,0 +1,119 @@
+//! A real file as a disk.
+//!
+//! `specs/Calls.antt` says what the kernel's calls do to the disk. From that the clauses of `commit::Disk` are proved.
+#![targets("x86_64-linux")]
+
+use commit::Disk;
+use std::fs::File;
+use std::fs::logged::Logged;
+use std::io;
+use std::marker::{Brand, PhantomData};
+
+/// What proofs say of the run that has a file open.
+pub trait Origin {
+    /// This is here because an invariant may only cite a trait that has a type.
+    type Program;
+
+    /// The disk when the file was opened.
+    ghost start: { specs.calls.Disk };
+    /// Every call that the program makes, up to its end.
+    ghost log: { specs.calls.Log };
+    ghost allows: { specs.calls.Bytes → Type 0 };
+}
+
+impl Origin for Brand {
+    type Program = ();
+
+    ghost start = { specs.calls.blank };
+    ghost log = { specs.calls.no_calls };
+    ghost allows = { λ _. ⊤ };
+}
+
+#[derive(Drop)]
+#[derive(Debug)]
+pub enum FileError {
+    Io(io::Error),
+    /// Another program has the file open, or this one has it open twice. Only opening it, in `store`, says this.
+    Locked,
+    /// It wrote or read less than it was asked to.
+    Short,
+    /// An earlier write or sync failed, so nobody knows what a read would give.
+    Stopped,
+}
+
+/// A file whose calls proofs can see. It is a trait because an invariant can't cite a `File` in any other way.
+pub trait Kept: Logged {
+    type Unused;
+}
+
+impl Kept for File {
+    type Unused = ();
+}
+
+#[derive(Drop)]
+#[keyed_by(Kept, Origin)]
+pub struct FileDisk<F: Kept, O: Origin> {
+    file: F,
+    /// Whether a write or a sync has failed.
+    failed: bool,
+    origin: PhantomData<O>,
+    ghost kernel: { specs.calls.IsTrueOf O-Origin.start O-Origin.log (F-Logged.file file).session },
+    ghost works: {
+        failed ≡ false → (specs.calls.after_calls O-Origin.start (F-Logged.file file).session.calls).works ≡ true
+    },
+    ghost may: { specs.calls.Permits F-Logged.allows O-Origin.start O-Origin.allows (F-Logged.file file) },
+}
+
+impl<F: Kept, O: Origin> FileDisk<F, O> {
+    pub fn new(file: F) -> FileDisk<F, O>
+        requires kernel { specs.calls.IsTrueOf O-Origin.start O-Origin.log (F-Logged.file file).session }
+        requires works { (specs.calls.after_calls O-Origin.start (F-Logged.file file).session.calls).works ≡ true }
+        requires may { specs.calls.Permits F-Logged.allows O-Origin.start O-Origin.allows (F-Logged.file file) }
+    {
+        FileDisk { file, failed: false, origin: PhantomData }
+    }
+}
+
+impl<F: Kept, O: Origin> Disk for FileDisk<F, O> {
+    type Error = FileError;
+
+    ghost state = { λ it. specs.calls.after_calls O-Origin.start (F-Logged.file it.file).session.calls };
+    ghost Claim = { Unit {0} };
+    ghost claim = { λ _. tt };
+    ghost allows = { λ _. O-Origin.allows };
+
+    fn read(&mut self, offset: usize, buffer: &mut [u8]) -> Result<(), FileError> {
+        if self.failed {
+            return Err(FileError::Stopped);
+        }
+        match self.file.read_at(buffer, offset) {
+            Ok(count) => if count == buffer.len() { Ok(()) } else { Err(FileError::Short) },
+            Err(error) => Err(FileError::Io(error)),
+        }
+    }
+
+    fn write(&mut self, offset: usize, bytes: &[u8]) -> Result<(), FileError> {
+        self.failed = true;
+        match self.file.write_at(bytes, offset) {
+            Ok(count) => {
+                if count != bytes.len() {
+                    return Err(FileError::Short);
+                }
+                self.failed = false;
+                Ok(())
+            }
+            Err(error) => Err(FileError::Io(error)),
+        }
+    }
+
+    fn sync(&mut self) -> Result<(), FileError> {
+        self.failed = true;
+        match self.file.sync_all() {
+            Ok(()) => {
+                self.failed = false;
+                Ok(())
+            }
+            Err(error) => Err(FileError::Io(error)),
+        }
+    }
+}

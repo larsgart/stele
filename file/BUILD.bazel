@@ -1,0 +1,11 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Proved: a file is a disk as //commit wants one, if the kernel is what specs/Calls.antt says.
+rattle_library(
+    name = "file",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//commit",
+        "@rattle//library/std",
+    ],
+)

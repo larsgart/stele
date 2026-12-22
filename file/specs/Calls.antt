@@ -1,0 +1,85 @@
+-- What the kernel's calls on a file do to the disk. This is assumed: nothing here is proved of a real kernel.
+
+from Prim.Native.Nat use ℕ
+pub from Rattle.commit.specs.Disk use Bytes, Disk
+from Rattle.commit.specs.Disk use Leaves, broke, read, synced, tore, wrote
+from Rattle.std.specs.System.Fs.Clauses use Ghost, MayDo, OpenFile
+from Rattle.std.specs.System.Fs.Control use IsReadAt, IsSync, IsWriteAt
+from Rattle.std.specs.System.Io use bytes_read, count_of
+from RattleDenotation.Platform use Exchange
+from RattleDescriptions.Io.Known use MayBe, Session
+pub from RattleDescriptions.Io.Sessions use Log, no_calls
+from RattleDescriptions.Io.Sessions use history
+from RattleGuarantees.Calls use is_named
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from native.Bool use eqb
+from native.List use length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+abbrev pub is_whole : ℤ → (bytes : List ℕ) → Bool
+is_whole (pos count) bytes = eqb count (length bytes)
+is_whole _ _ = false
+
+-- A write that fails, or that writes less than it should, may have written any of its bytes.
+abbrev pub after_write : (arguments : List ℕ) (sent : List (List ℕ)) → ℤ → Disk → Disk
+after_write (_ ∷ _ ∷ offset ∷ []) (bytes ∷ []) result d =
+    cond (is_whole result bytes) (wrote offset bytes d) (tore offset bytes d)
+after_write _ _ _ d = d
+
+abbrev pub after_sync : ℤ → Disk → Disk
+after_sync (pos _) d = synced d
+after_sync _ d = broke d
+
+abbrev pub after_call : Disk → Exchange → Disk
+after_call d call =
+    cond (is_named "pwrite64" call.request.name)
+      (after_write call.request.arguments call.request.sent call.result d)
+      (cond (is_named "fsync" call.request.name) (after_sync call.result d) d)
+
+abbrev pub after_calls : Disk → List Exchange → Disk
+after_calls d [] = d
+after_calls d (call ∷ rest) = after_calls (after_call d call) rest
+
+-- A read gives what was last written, as long as no write or sync has failed.
+abbrev pub gives : Disk → (arguments : List ℕ) → Exchange → Type 0
+gives d (_ ∷ _ ∷ offset ∷ []) call = bytes_read call ≡ read offset (count_of call) d.view
+gives _ _ _ = Unit {0}
+
+abbrev pub IsTrue : Disk → Exchange → Type 0
+IsTrue d call =
+    d.works ≡ true → is_named "pread64" call.request.name ≡ true → gives d call.request.arguments call
+
+abbrev pub AreTrue : Disk → List Exchange → Type 0
+AreTrue _ [] = Unit {0}
+AreTrue d (call ∷ rest) = IsTrue d call × AreTrue (after_call d call) rest
+
+-- The run may end with this log, and in it the kernel told this file the truth.
+pub record IsTrueOf (start : Disk) (log : Log) (file : Session) : Type 0 where
+  pub is_run : MayBe file.run log
+  pub truth : AreTrue start (history file.id log)
+
+abbrev pub blank : Disk
+blank = record { view = λ _. 0; may = λ _. 0 ∷ []; works = true }
+
+-- ---- What a program has to allow
+
+pub record IsSafeWrite (descriptor : ℕ) (d : Disk) (allows : Bytes → Type 0) (call : Exchange) : Type 0 where
+  pub bytes : List ℕ
+  pub offset : ℕ
+  pub is : IsWriteAt descriptor bytes offset call
+  pub safe : (after : Bytes) → Leaves (wrote offset bytes d) after → allows after
+
+abbrev pub IsStep : (descriptor : ℕ) → Disk → (allows : Bytes → Type 0) → Exchange → Type 0
+IsStep descriptor d allows call =
+    ((size : ℕ) × (offset : ℕ) × IsReadAt descriptor size offset call)
+    ⊎ (IsSync descriptor call ⊎ IsSafeWrite descriptor d allows call)
+
+-- The program's claim lets this file read, sync, and make each write that keeps to `allows`, at any time.
+abbrev pub Permits {κ} : Ghost {κ} → (start : Disk) (allows : Bytes → Type 0) → OpenFile → Type κ
+Permits ghost start allows file =
+    (later : List Exchange)
+    → MayDo ghost (record file.session { calls = file.session.calls ++ later })
+      (IsStep file.descriptor (after_calls start (file.session.calls ++ later)) allows)

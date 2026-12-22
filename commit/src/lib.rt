@@ -12,33 +12,38 @@ pub trait Disk {
     type Error;
 
     ghost state: { Self → specs.disk.Disk };
+    /// What `allows` depends on. No call changes it.
+    ghost Claim: { Type 0 };
+    ghost claim: { Self → Claim };
     /// What a crash may leave. A write has to keep to it before it is made, so it also binds a commit that is killed
     /// halfway or never returns.
-    ghost allows: { Self → specs.disk.Bytes → Type 0 };
+    ghost allows: { Claim → specs.disk.Bytes → Type 0 };
 
     /// Fills the buffer, or fails.
-    fn read(&self, offset: usize, buffer: &mut [u8]) -> Result<(), Self::Error>
+    fn read(&mut self, offset: usize, buffer: &mut [u8]) -> Result<(), Self::Error>
         ensures reads {
-            (it : _) → result ≡ Ok it → buffer.new ≡ specs.disk.read offset (length buffer.old) (state self.now).view
-        };
+            (it : _) → result ≡ Ok it → buffer.new ≡ specs.disk.read offset (length buffer.old) (state self.old).view
+        }
+        ensures keeps { state self.new ≡ state self.old }
+        ensures same { claim self.new ≡ claim self.old };
 
     /// Writes all of it, or fails and may have written any of it.
     fn write(&mut self, offset: usize, bytes: &[u8]) -> Result<(), Self::Error>
         requires works { (state self.old).works ≡ true }
         requires safe {
             (after : _) → specs.disk.Leaves (specs.disk.wrote offset bytes.now (state self.old)) after
-            → allows self.old after
+            → allows (claim self.old) after
         }
         ensures done { (it : _) → result ≡ Ok it → state self.new ≡ specs.disk.wrote offset bytes.now (state self.old) }
         ensures fails { (it : _) → result ≡ Err it → state self.new ≡ specs.disk.tore offset bytes.now (state self.old) }
-        ensures same { (after : _) → allows self.old after → allows self.new after };
+        ensures same { claim self.new ≡ claim self.old };
 
     /// Returns once every write so far is durable.
     fn sync(&mut self) -> Result<(), Self::Error>
         requires { (state self.old).works ≡ true }
         ensures done { (it : _) → result ≡ Ok it → state self.new ≡ specs.disk.synced (state self.old) }
         ensures fails { (it : _) → result ≡ Err it → state self.new ≡ specs.disk.broke (state self.old) }
-        ensures same { (after : _) → allows self.old after → allows self.new after };
+        ensures same { claim self.new ≡ claim self.old };
 }
 
 /// Writes these pages, each by its number, and switches to this description. Returns the new selector.
@@ -57,7 +62,7 @@ pub fn commit<D: Disk>(
     requires size { length description.now ≡ 4096 }
     requires safe {
         (after : _) → specs.layout.OldOrNew selector pages.now description.now before after
-        → D-Disk.allows disk.old after
+        → D-Disk.allows (D-Disk.claim disk.old) after
     }
     ensures done {
         (now : _) → result ≡ Ok now
@@ -68,7 +73,7 @@ pub fn commit<D: Disk>(
         (after : _) → specs.disk.Leaves (D-Disk.state disk.new) after
         → specs.layout.OldOrNew selector pages.now description.now before after
     }
-    ensures same { (after : _) → D-Disk.allows disk.old after → D-Disk.allows disk.new after }
+    ensures same { D-Disk.claim disk.new ≡ D-Disk.claim disk.old }
 {
     for page in pages {
         disk.write(page.0 * PAGE, &page.1)?;
@@ -84,7 +89,7 @@ fn settle<D: Disk>(disk: &mut D, offset: usize, bytes: &[u8]) -> Result<(), D::E
     requires seen { specs.disk.IsSeen (D-Disk.state disk.old) }
     requires safe {
         (after : _) → specs.disk.Leaves (specs.disk.wrote offset bytes.now (D-Disk.state disk.old)) after
-        → D-Disk.allows disk.old after
+        → D-Disk.allows (D-Disk.claim disk.old) after
     }
     ensures done {
         (it : _) → result ≡ Ok it
@@ -94,7 +99,7 @@ fn settle<D: Disk>(disk: &mut D, offset: usize, bytes: &[u8]) -> Result<(), D::E
         (after : _) → specs.disk.Leaves (D-Disk.state disk.new) after
         → specs.disk.Leaves (specs.disk.wrote offset bytes.now (D-Disk.state disk.old)) after
     }
-    ensures same { (after : _) → D-Disk.allows disk.old after → D-Disk.allows disk.new after }
+    ensures same { D-Disk.claim disk.new ≡ D-Disk.claim disk.old }
 {
     disk.write(offset, bytes)?;
     disk.sync()

@@ -132,7 +132,8 @@ scanning-scan_branch generics ghosts = record {
     (length now.found.old ≤ now.limit)
     × (scanned now.from.now now.limit now.found.old
         (gather (inside ghosts.file ghosts.height) (drop now.at now.children.now))
-      ≡ scanned now.from.now now.limit now.args.found.old (gather (inside ghosts.file ghosts.height) now.children.now));
+      ≡ scanned now.from.now now.limit now.args.found.old (gather (inside ghosts.file ghosts.height) now.children.now))
+    × (generics.P-Pages.kept now.pages.old ≡ generics.P-Pages.kept now.args.pages.old);
 }
 
 abbrev pub removing-remove_root {𝓁} : (generics : _) → (ghosts : _) → removing-remove_root-given {𝓁} generics ghosts

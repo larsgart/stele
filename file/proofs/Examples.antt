@@ -1,0 +1,43 @@
+-- The kernel model isn't empty, and it isn't true of everything.
+
+from Prim.Native.Nat use ℕ
+from Rattle.file.specs.Calls use AreTrue, blank
+from RattleDenotation.Platform use Exchange
+from RattleIntegers.Integer use negsuc, pos
+from std.List use List, [], ◌∷◌
+from std.Path use refl
+
+-- Writes a 7 to byte 5.
+abbrev pub write : Exchange
+write = record {
+  request = record { name = "pwrite64"; arguments = 3 ∷ 1 ∷ 5 ∷ []; sent = (7 ∷ []) ∷ [] };
+  received = [];
+  result = pos 1;
+}
+
+-- Reads byte 5, and is given this.
+abbrev pub read : ℕ → Exchange
+read byte = record {
+  request = record { name = "pread64"; arguments = 3 ∷ 1 ∷ 5 ∷ []; sent = [] };
+  received = (byte ∷ []) ∷ [];
+  result = pos 1;
+}
+
+abbrev pub failed-sync : Exchange
+failed-sync = record {
+  request = record { name = "fsync"; arguments = 3 ∷ []; sent = [] };
+  received = [];
+  result = negsuc 4;
+}
+
+pub an-honest-run : AreTrue blank (write ∷ read 7 ∷ [])
+an-honest-run = ((λ _ never. absurd (grind only (never))), ((λ _ _. refl), tt))
+
+pub a-lying-run : AreTrue blank (write ∷ read 8 ∷ []) → ⊥
+a-lying-run (_, (reads, _)) = let gives = reads refl refl in absurd (grind only (gives))
+
+-- After a failed sync a read may give anything.
+pub a-run-that-failed : AreTrue blank (write ∷ failed-sync ∷ read 8 ∷ [])
+a-run-that-failed =
+    ((λ _ never. absurd (grind only (never))),
+      ((λ _ never. absurd (grind only (never))), ((λ never _. absurd (grind only (never))), tt)))

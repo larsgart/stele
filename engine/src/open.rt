@@ -8,7 +8,7 @@ use tree::{Child, Node, PAGE, Pages, is_less};
 /// Writes an empty store. It still has to be synced.
 pub fn format<D: Disk>(disk: &mut D) -> Result<(), D::Error>
     requires works { (D-Disk.state disk.old).works ≡ true }
-    requires free { (after : _) → D-Disk.allows disk.old after }
+    requires free { (after : _) → D-Disk.allows (D-Disk.claim disk.old) after }
     ensures {
         (it : _) → result ≡ Ok it
         → ((D-Disk.state disk.new).works ≡ true) × specs.stores.Stores (D-Disk.state disk.new).view []
@@ -33,9 +33,7 @@ impl<D: Disk + Drop> Store<D> {
             → (store.broken ≡ false)
               × specs.stores.Holds (D-Disk.state store.nodes.disk) store.state entries entries
         }
-        ensures allows {
-            (store : _) → result ≡ Ok store → (after : _) → D-Disk.allows disk after → D-Disk.allows store.nodes.disk after
-        }
+        ensures same { (store : _) → result ≡ Ok store → D-Disk.claim store.nodes.disk ≡ D-Disk.claim disk }
     {
         // A run that was killed may have switched the selector, and not have synced it.
         if let Err(error) = disk.sync() {
@@ -53,8 +51,8 @@ impl<D: Disk + Drop> Store<D> {
         let Some(tree) = read_description(&page) else {
             return Err(Error::Corrupt("the file is no store"));
         };
-        let nodes = Nodes { disk };
-        let free = find_free(&nodes, &tree)?;
+        let mut nodes = Nodes { disk };
+        let free = find_free(&mut nodes, &tree)?;
         let state = State {
             selector,
             tree,
@@ -81,22 +79,24 @@ fn read_description(page: &[u8]) -> Option<Tree>
 }
 
 /// Walks the tree, checks it, and returns the pages that it doesn't use.
-pub fn find_free<D: Disk>(nodes: &Nodes<D>, tree: &Tree) -> Result<Vec<u64>, Error<D::Error>>
+pub fn find_free<D: Disk>(nodes: &mut Nodes<D>, tree: &Tree) -> Result<Vec<u64>, Error<D::Error>>
     ghost file: { specs.tree.File }
     ghost height: { ℕ }
-    requires same { specs.bytes.file_of (D-Disk.state nodes.now.disk).view ≡ file }
+    requires same { specs.bytes.file_of (D-Disk.state nodes.old.disk).view ≡ file }
     requires sound { specs.tree.IsRoot file height (specs.stores.root_of tree.now) }
     requires once {
         (p : ℕ)
         → specs.tree.root_uses file height (specs.stores.root_of tree.now) p + specs.stores.past tree.now.pages p
           ≤ specs.stores.is_node p
     }
-    ensures {
+    ensures finds {
         (free : _) → result ≡ Ok free → (p : ℕ)
         → specs.tree.root_uses file height (specs.stores.root_of tree.now) p
             + (specs.tree.count free p + specs.stores.past tree.now.pages p)
           ≡ specs.stores.is_node p
     }
+    ensures reads { D-Disk.state nodes.new.disk ≡ D-Disk.state nodes.old.disk }
+    ensures claims { D-Disk.claim nodes.new.disk ≡ D-Disk.claim nodes.old.disk }
 {
     if tree.pages >= LIMIT {
         return Err(Error::Corrupt("the file is too long"));
@@ -121,7 +121,7 @@ struct Seen {
 
 /// Marks this page and all under it, once each.
 fn walk<D: Disk>(
-    nodes: &Nodes<D>,
+    nodes: &mut Nodes<D>,
     page: u64,
     low: Option<&[u8]>,
     high: Option<&[u8]>,
@@ -131,7 +131,7 @@ fn walk<D: Disk>(
 ) -> Result<(), Error<D::Error>>
     ghost file: { specs.tree.File }
     ghost height: { ℕ }
-    requires same { specs.bytes.file_of (D-Disk.state nodes.now.disk).view ≡ file }
+    requires same { specs.bytes.file_of (D-Disk.state nodes.old.disk).view ≡ file }
     requires sound { specs.tree.IsSound file height (file page) }
     ensures marks {
         (it : _) → result ≡ Ok it → (p : ℕ)
@@ -139,6 +139,8 @@ fn walk<D: Disk>(
           ≡ specs.stores.marked used.old p + (specs.tree.hit page p + specs.tree.under file height (file page) p)
     }
     ensures keeps { length used.new ≡ length used.old }
+    ensures reads { D-Disk.state nodes.new.disk ≡ D-Disk.state nodes.old.disk }
+    ensures claims { D-Disk.claim nodes.new.disk ≡ D-Disk.claim nodes.old.disk }
 {
     let at = page as usize;
     if at >= used.len() {
@@ -159,7 +161,7 @@ fn walk<D: Disk>(
 }
 
 fn walk_all<D: Disk>(
-    nodes: &Nodes<D>,
+    nodes: &mut Nodes<D>,
     children: &[(Vec<u8>, Child)],
     low: Option<&[u8]>,
     high: Option<&[u8]>,
@@ -169,7 +171,7 @@ fn walk_all<D: Disk>(
 ) -> Result<(), Error<D::Error>>
     ghost file: { specs.tree.File }
     ghost height: { ℕ }
-    requires same { specs.bytes.file_of (D-Disk.state nodes.now.disk).view ≡ file }
+    requires same { specs.bytes.file_of (D-Disk.state nodes.old.disk).view ≡ file }
     requires sound {
         specs.tree.Each (λ child. specs.tree.IsSound file height (specs.tree.node_of file child)) children.now
     }
@@ -179,6 +181,8 @@ fn walk_all<D: Disk>(
           ≡ specs.stores.marked used.old p + specs.tree.total (λ child. specs.tree.uses file height child p) children.now
     }
     ensures keeps { length used.new ≡ length used.old }
+    ensures reads { D-Disk.state nodes.new.disk ≡ D-Disk.state nodes.old.disk }
+    ensures claims { D-Disk.claim nodes.new.disk ≡ D-Disk.claim nodes.old.disk }
 {
     let Some(below) = depth.checked_add(1) else {
         return Err(Error::Corrupt("the tree is too deep"));

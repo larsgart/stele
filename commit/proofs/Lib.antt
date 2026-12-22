@@ -36,7 +36,7 @@ commit-write-requires-clause-safe generics ghosts known after leaves =
     let is : IsHalfway known.args.pages.now ghosts.before (page ∷ known.borrow-next.new) d =
       subst (λ it. IsHalfway known.args.pages.now ghosts.before it d)
         (grind only (known.next.ensures.value, known.in-Some.is)) known.loop-page.invariant.0 in
-    known.loop-page.invariant.1 after
+    subst (λ it. generics.D-Disk.allows it after) (sym known.loop-page.invariant.1)
       (known.requires.safe after
         (page-safe known.args.selector known.args.pages.now known.args.description.now ghosts.before page
           known.borrow-next.new d is after
@@ -71,7 +71,7 @@ commit-loop-page-preserved generics ghosts known =
       ∙ ap (λ it. wrote (page.0 * 4096) it d) bytes-is in
     (subst (IsHalfway known.args.pages.now ghosts.before known.borrow-next.new) (sym next-is)
         (halfway-next known.args.pages.now ghosts.before page known.borrow-next.new d is),
-      λ after may. known.write.ensures.same after (known.loop-page.invariant.1 after may))
+      known.write.ensures.same ∙ known.loop-page.invariant.1)
 
 -- ---- The description
 
@@ -88,7 +88,7 @@ commit-settle-requires-clause-safe generics ghosts known after leaves =
     let over : IsHalfway known.args.pages.now ghosts.before [] d =
       subst (λ it. IsHalfway known.args.pages.now ghosts.before it d)
         (grind only (known.next.ensures.value, known.in-None.is)) known.loop-page.invariant.0 in
-    known.loop-page.invariant.1 after
+    subst (λ it. generics.D-Disk.allows it after) (sym known.loop-page.invariant.1)
       (known.requires.safe after
         (spare-safe s known.args.pages.now description ghosts.before d known.requires.size over after
           (subst (λ it. Leaves (wrote it description d) after) at leaves)))
@@ -140,8 +140,8 @@ commit-settle-2-requires-clause-safe generics ghosts known after leaves =
     let is_ready : IsReady s known.args.pages.now description ghosts.before mid =
       subst (IsReady s known.args.pages.now description ghosts.before) (sym mid-is)
         (ready s known.args.pages.now description ghosts.before d over) in
-    known.settle.ensures.same after
-      (known.loop-page.invariant.1 after
+    subst (λ it. generics.D-Disk.allows it after) (sym known.settle.ensures.same)
+      (subst (λ it. generics.D-Disk.allows it after) (sym known.loop-page.invariant.1)
         (known.requires.safe after
           (switch-safe s known.args.pages.now description ghosts.before mid known.requires.size known.requires.fit
             is_ready after (subst (λ it. Leaves (wrote 0 (it ∷ []) mid) after) byte leaves))))

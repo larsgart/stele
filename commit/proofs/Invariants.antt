@@ -1,5 +1,6 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
+from RattleGenerated.Prelude use ◌≡◌
 
 from Rattle.commit.crate.given use commit-given
 from Rattle.commit.crate.proofs.States use IsHalfway
@@ -9,5 +10,5 @@ abbrev pub commit {𝓁} : (generics : _) → (ghosts : _) → commit-given {�
 commit generics ghosts = record {
   loop-page = λ now.
     IsHalfway now.pages.now ghosts.before now.page-iterator (generics.D-Disk.state now.disk.old)
-    × ((after : Bytes) → generics.D-Disk.allows now.args.disk.old after → generics.D-Disk.allows now.disk.old after);
+    × (generics.D-Disk.claim now.disk.old ≡ generics.D-Disk.claim now.args.disk.old);
 }

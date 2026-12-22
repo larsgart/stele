@@ -1,0 +1,156 @@
+-- What one call does to the file's state.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.commit.specs.Disk use Bytes, Disk, Leaves, broke, read, synced, tore, wrote
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.file.specs.Calls use
+    AreTrue, IsStep, IsTrue, IsTrueOf, Permits, gives, after_call, after_calls, after_sync, after_write, is_whole
+from Rattle.std.specs.System.Fs.Clauses use Ghost, Made, MayDo, OpenFile
+from Rattle.std.specs.System.Fs.Control use IsReadAt, IsSync, IsWriteAt
+from Rattle.std.specs.System.Fs.Paths use done
+from Rattle.std.specs.System.Io use bytes_read, count_of, decode
+from Rattle.std.specs.System.Linux use AreFilled, request
+from RattleDenotation.Platform use Exchange, SystemRequest
+from RattleDescriptions.Io.Known use HasMade, after
+from RattleDescriptions.Io.Sessions use Log, history
+from RattleGenerated.Prelude use Err, Ok, Result, ◌+◌, ◌<◌, ◌≤◌
+from RattleGuarantees.Calls use is_named
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from native.Bool use eqb
+from native.List use get_or, length, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+ruleset default_tactic = (auto, append-nil, append_assoc)
+
+pub after-last :
+    (d : Disk) (calls : List Exchange) (call : Exchange)
+    → after_calls d (calls ++ call ∷ []) ≡ after_call (after_calls d calls) call
+after-last _ [] _ = refl
+after-last d (first ∷ rest) call = after-last (after_call d first) rest call
+
+pub true-now :
+    (d : Disk) (calls : List Exchange) (call : Exchange) (later : List Exchange)
+    → AreTrue d (calls ++ call ∷ later) → IsTrue (after_calls d calls) call
+true-now _ [] _ _ (is, _) = is
+true-now d (first ∷ rest) call later (_, more) = true-now (after_call d first) rest call later more
+
+-- What a call that makes this request does.
+abbrev pub does : Disk → SystemRequest → ℤ → Disk
+does d asked result =
+    cond (is_named "pwrite64" asked.name) (after_write asked.arguments asked.sent result d)
+      (cond (is_named "fsync" asked.name) (after_sync result d) d)
+
+mod _ (start : Disk) (old new : OpenFile) (call : Exchange) (made : Made old call new) where
+  pub step : after_calls start new.session.calls ≡ after_call (after_calls start old.session.calls) call
+  step = ap (λ (it : OpenFile). after_calls start it.session.calls) (sym made.is) ∙ after-last start old.session.calls call
+
+  pub kernel-stays : (log : Log) → IsTrueOf start log old.session → IsTrueOf start log new.session
+  kernel-stays log it =
+      subst (λ (file : OpenFile). IsTrueOf start log file.session) made.is
+        (record { is_run = it.is_run; truth = it.truth })
+
+  pub truth-here : (log : Log) → IsTrueOf start log old.session → IsTrue (after_calls start old.session.calls) call
+  truth-here log it =
+      let (later, is) = made.is_logged log it.is_run in
+      true-now start old.session.calls call later
+        (subst (AreTrue start) (sym is ∙ append_assoc old.session.calls (call ∷ []) later) it.truth)
+
+  pub permits-stays {κ} :
+      (ghost : Ghost {κ}) (allows : Bytes → Type 0) → Permits ghost start allows old → Permits ghost start allows new
+  permits-stays ghost allows may =
+      subst (Permits ghost start allows) made.is
+        (λ later. subst
+          (λ calls. MayDo ghost (record old.session { calls = calls })
+            (IsStep old.descriptor (after_calls start calls) allows))
+          (sym (append_assoc old.session.calls (call ∷ []) later)) (may (call ∷ later)))
+
+-- ---- Each kind of call
+
+pub read-stays :
+    (d : Disk) (call : Exchange) (descriptor size offset : ℕ) → IsReadAt descriptor size offset call → after_call d call ≡ d
+read-stays d call descriptor size offset is = ap (λ asked. does d asked call.result) is.0
+
+pub sync-does : (d : Disk) (call : Exchange) (descriptor : ℕ) → IsSync descriptor call → after_call d call ≡ after_sync call.result d
+sync-does d call descriptor is = ap (λ asked. does d asked call.result) is.0
+
+pub write-does :
+    (d : Disk) (call : Exchange) (descriptor offset : ℕ) (bytes : List ℕ) → IsWriteAt descriptor bytes offset call
+    → after_call d call ≡ cond (is_whole call.result bytes) (wrote offset bytes d) (tore offset bytes d)
+write-does d call descriptor offset bytes is = ap (λ asked. does d asked call.result) is.0
+
+pub whole : (answer : ℤ) (bytes : List ℕ) (count : ℕ) → decode {A = Result ℕ ℕ} Ok Err answer ≡ Ok count → count ≡ length bytes
+    → is_whole answer bytes ≡ true
+whole (pos n) bytes count is same = let one : n ≡ count = grind only (is) in grind only (one, same)
+whole (negsuc _) _ _ never _ = absurd (grind only (never))
+
+pub short : (answer : ℤ) (bytes : List ℕ) (count : ℕ) → decode {A = Result ℕ ℕ} Ok Err answer ≡ Ok count → ¬ (count ≡ length bytes)
+    → is_whole answer bytes ≡ false
+short (pos n) bytes count is differs = let one : n ≡ count = grind only (is) in grind only (one, differs)
+short (negsuc _) _ _ never _ = absurd (grind only (never))
+
+pub failed : (answer : ℤ) (bytes : List ℕ) (error : ℕ) → decode {A = Result ℕ ℕ} Ok Err answer ≡ Err error → is_whole answer bytes ≡ false
+failed (pos _) _ _ never = absurd (grind only (never))
+failed (negsuc _) _ _ _ = refl
+
+pub was-synced :
+    (d : Disk) (answer : ℤ) {it : Unit {0}} → done {E = ℕ} (λ error. error) answer ≡ Ok it → after_sync answer d ≡ synced d
+was-synced _ (pos _) _ = refl
+was-synced _ (negsuc _) never = absurd (grind only (never))
+
+pub was-broken :
+    (d : Disk) (answer : ℤ) {error : ℕ} → done {E = ℕ} (λ error. error) answer ≡ Err error → after_sync answer d ≡ broke d
+was-broken _ (pos _) never = absurd (grind only (never))
+was-broken _ (negsuc _) _ = refl
+
+-- ---- What a read gives
+
+read-length : (from count : ℕ) (bytes : Bytes) → length (read from count bytes) ≡ count
+read-length _ zero _ = refl
+read-length from (suc count) bytes = ap suc (read-length (suc from) count bytes)
+
+take-all : (count : ℕ) (it : List ℕ) → length it ≤ count → take count it ≡ it
+take-all zero [] _ = refl
+take-all (suc _) [] _ = refl
+take-all zero (_ ∷ _) short = absurd (omega only (short))
+take-all (suc count) (x ∷ rest) short = ap (λ it. x ∷ it) (take-all count rest (omega only (short)))
+
+take-length : (count : ℕ) (it : List ℕ) → length (take count it) ≤ length it
+take-length zero _ = omega
+take-length (suc _) [] = omega
+take-length (suc count) (_ ∷ rest) = let more = take-length count rest in omega only (more)
+
+abbrev counted : ℤ → List ℕ → List ℕ
+counted answer got = take (elim answer [ pos count ↦ count | _ ↦ 0 ]) got
+
+all-read :
+    (answer : ℤ) (got new : List ℕ) (offset count : ℕ) (view : Bytes)
+    → counted answer got ≡ read offset (elim answer [ pos count ↦ count | _ ↦ 0 ]) view → take (length got) new ≡ got
+    → decode {A = Result ℕ ℕ} Ok Err answer ≡ Ok count → count ≡ length new → new ≡ read offset count view
+all-read (negsuc _) _ _ _ _ _ _ _ never _ = absurd (grind only (never))
+all-read (pos n) got new offset count view gives fill answer full =
+    let one : n ≡ count = grind only (answer) in
+    let sizes = ap length gives ∙ read-length offset n view in
+    let most = take-length n got in
+    let long : length new ≤ length got = omega only (sizes, most, one, full) in
+    let same : new ≡ got = sym (take-all (length got) new long) ∙ fill in
+    let fits : length got ≤ n = let equal = ap length same in omega only (equal, one, full) in
+    same ∙ sym (take-all n got fits) ∙ gives ∙ ap (λ it. read offset it view) one
+
+pub filled :
+    (d : Disk) (call : Exchange) (descriptor size offset count : ℕ) (old new : List ℕ)
+    → IsReadAt descriptor size offset call → d.works ≡ true → IsTrue d call → AreFilled ((old, new) ∷ []) call.received
+    → decode {A = Result ℕ ℕ} Ok Err call.result ≡ Ok count → count ≡ length new → new ≡ read offset (length old) d.view
+filled d call descriptor size offset count old new is works truth fill answer full =
+    let gives = subst (λ asked. is_named "pread64" asked.name ≡ true → gives d asked.arguments call) is.0 (truth works) refl in
+    all-read call.result (get_or call.received 0 []) new offset count d.view gives fill.0.1 answer full
+    ∙ ap (λ n. read offset n d.view) (full ∙ fill.0.0)
+
+pub may-now {κ} :
+    (ghost : Ghost {κ}) (start : Disk) (allows : Bytes → Type 0) (file : OpenFile) → Permits ghost start allows file
+    → MayDo ghost file.session (IsStep file.descriptor (after_calls start file.session.calls) allows)
+may-now ghost start allows file may =
+    subst
+      (λ calls. MayDo ghost (record file.session { calls = calls }) (IsStep file.descriptor (after_calls start calls) allows))
+      (append-nil file.session.calls) (may [])
