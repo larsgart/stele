@@ -4,6 +4,7 @@ pub mod Around
 pub mod Filling
 pub mod Laws
 pub mod Order
+pub mod Scanning
 pub mod Shapes
 pub mod Splice
 pub mod Sums
@@ -12,6 +13,7 @@ from Rattle.tree.crate.proofs.Order use
     Absent, absent-lookup, absent-put, absent-remove, found-key, found-lookup, found-put, found-remove, has-there, puts-there, put-sorted,
     remove-sorted, floor-beyond, floor-first, floor-length, floor-within, rank-beyond, rank-length, rank-within
 from Rattle.tree.crate.proofs.Sums use small-at, sum-all, sum-parts, sum-step
+from Rattle.tree.crate.proofs.Scanning use entry-at, scan-child, scan-ends, scan-starts, since-rank, take-short, take-within
 from Rattle.tree.crate.proofs.Around use each-at, routed-lookup
 from Rattle.tree.crate.proofs.Filling use
     branch-entries, branch-is, cut-branch, cut-leaf, fill-emptied, fill-inserts, fill-size, filled, filled-count, grown
@@ -21,8 +23,19 @@ from Rattle.tree.types use Leaf, Loaded, Stored, nodes-Child as Child, nodes-Nod
 from Rattle.tree.crate.proofs.Shapes use make_branch, branch-sound, leaf-sound, pred
 from Rattle.tree.specs.Tree use
     AreKids, Children, Counts, Entries, Holds, IsNewRoot, IsSound, child_sizes, entries_of, entry_sizes, extra, fill,
-    gather, inside, node_of, root_entries, File, IsRoot, Refilled, single, Short, TakenAt
+    gather, inside, node_of, root_entries, File, IsRoot, Refilled, scanned, single, Short, TakenAt
 from Rattle.tree.crate.needs use
+    scanning-scan-returns-clause-scans-goal,
+    scanning-scan_under-scan_branch-requires-clause-sound-goal,
+    scanning-scan_under-returns-clause-scans-goal,
+    scanning-scan_leaf-loop-at-init-goal,
+    scanning-scan_leaf-loop-at-preserved-goal,
+    scanning-scan_leaf-returns-goal,
+    scanning-scan_branch-loop-at-init-goal,
+    scanning-scan_branch-scan_child-requires-clause-same-goal,
+    scanning-scan_branch-scan_child-requires-clause-sound-goal,
+    scanning-scan_branch-loop-at-preserved-goal,
+    scanning-scan_branch-returns-clause-scans-goal,
     nodes-put_root-returns-else-root-clause-puts-goal,
     nodes-put_root-returns-clause-puts-goal,
     nodes-grow-returns-goal,
@@ -56,7 +69,7 @@ from Rattle.tree.crate.needs use
     remove-returns-then-not-is_less-clause-removes-goal, remove-returns-then-not-is_less-clause-sorted-goal
 from Rattle.core.specs.Lemmas.Traits.Clone use equal_clones
 from Rattle.tree.specs.Pages use Halves, IsOverfull, sum
-from Rattle.tree.specs.Map use Has, Key, Sorted, floor, less, lookup, put, rank, remove
+from Rattle.tree.specs.Map use Has, Key, Sorted, floor, less, lookup, put, rank, remove, since
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_drop, at_set_same, drop_at
 from Rattle.core.specs.Lemmas.Auto use auto
 from Prim.Native.Nat use suc, zero
@@ -65,7 +78,7 @@ from RattleGenerated.Prelude use
     inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
     ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
 from native.List use
-    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set, set-eq-take-append-cons-drop
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set, set-eq-take-append-cons-drop, length-append
 from std.List use append-nil, append_assoc, map
 from std.Path use ap, subst, sym, ◌∙◌
 
@@ -570,3 +583,142 @@ nodes-put_root-returns-clause-puts generics ghosts known done is =
       (known.grow.ensures.value file height (put key value (root_entries file height known.args.root))
         (subst (λ it. Holds file height (put key value it) halves.0.0 halves.0.1) entries
           (known.put_under-halves.ensures.puts halves known.in_ok-halves.is)))
+
+-- ---- Scanning
+
+pub scanning-scan-returns-clause-scans {𝓁} : scanning-scan-returns-clause-scans-goal {𝓁}
+scanning-scan-returns-clause-scans generics ghosts known done is =
+    let old = known.args.found.old in
+    let limit = known.args.limit in
+    let Goal : Option Child → Type 0 =
+      λ root. known.args.found.new ≡ scanned known.args.from.now limit old (root_entries ghosts.file ghosts.height root) in
+    elim known.match-root.branch [
+      | inl way ↦
+        subst Goal (sym way.in-None.is)
+          (way.end-found ∙ sym (ap (take limit) (append-nil old) ∙ take-within limit old known.requires.room))
+      | inr way ↦ subst Goal (sym way.in-Some.is) (way.scan_child.ensures.scans done (sym way.value-is ∙ is))
+    ]
+
+pub scanning-scan_under-scan_branch-requires-clause-sound {𝓁} :
+    scanning-scan_under-scan_branch-requires-clause-sound-goal {𝓁}
+scanning-scan_under-scan_branch-requires-clause-sound generics ghosts known =
+    subst (AreKids ghosts.file (pred ghosts.height)) (sym known.deref-in-Branch.ensures.value)
+      (branch-sound ghosts.file ghosts.height known.args.node.now known.in-Branch.field-0 known.in-Branch.is
+        known.requires.sound).1
+
+pub scanning-scan_under-returns-clause-scans {𝓁} : scanning-scan_under-returns-clause-scans-goal {𝓁}
+scanning-scan_under-returns-clause-scans generics ghosts known done is =
+    let file = ghosts.file in
+    let height = ghosts.height in
+    let scanned_from : Entries → Entries = scanned known.args.from.now known.args.limit known.args.found.old in
+    elim known.match-node.branch [
+      | inl way ↦
+        let whole = (leaf-sound file height known.args.node.now way.in-Leaf.field-0 way.in-Leaf.is known.requires.sound).3 in
+        way.scan_leaf.ensures.value ∙ ap scanned_from (way.deref.ensures.value ∙ sym whole)
+      | inr way ↦
+        let whole =
+          (branch-sound file height known.args.node.now way.in-Branch.field-0 way.in-Branch.is known.requires.sound).3 in
+        way.scan_branch.ensures.scans done (sym way.value-is ∙ is)
+        ∙ ap (λ it. scanned_from (gather (inside file (pred height)) it)) way.deref-in-Branch.ensures.value
+        ∙ sym (ap scanned_from whole)
+    ]
+
+pub scanning-scan_leaf-loop-at-init {𝓁} : scanning-scan_leaf-loop-at-init-goal {𝓁}
+scanning-scan_leaf-loop-at-init known =
+    let entries = known.args.entries.now in
+    (known.requires.room,
+      ap (λ it. take known.args.limit (known.args.found.old ++ it))
+        (ap (λ n. drop n entries) known.rank-at.ensures.value
+          ∙ sym (since-rank known.args.from.now entries known.requires.sorted)))
+
+pub scanning-scan_leaf-loop-at-preserved {𝓁} : scanning-scan_leaf-loop-at-preserved-goal {𝓁}
+scanning-scan_leaf-loop-at-preserved known =
+    let entries = known.args.entries.now in
+    let at = known.loop-at.at in
+    let limit = known.args.limit in
+    let found = known.loop-at.found in
+    let entry = known.element-entries.value in
+    let key : known.to_vec.result ≡ entry.0 =
+      equal_clones known.deref.result.now known.to_vec.result known.to_vec.ensures.value ∙ known.deref.ensures.value in
+    let value : known.to_vec-then-len-limit.result ≡ entry.1 =
+      equal_clones known.deref-then-len-limit.result.now known.to_vec-then-len-limit.result
+        known.to_vec-then-len-limit.ensures.value ∙ known.deref-then-len-limit.ensures.value in
+    let added : known.borrow-push.new ≡ found ++ [ entry ] =
+      known.push.ensures.value ∙ ap (λ it. found ++ [ (it, known.to_vec-then-len-limit.result) ]) key
+      ∙ ap (λ it. found ++ [ (entry.0, it) ]) value in
+    let next : known.at.result ≡ suc at = omega only (known.at.is) in
+    let size : length known.borrow-push.new ≤ limit =
+      grind only (added, length-append found [ entry ], known.len-then-at-len.ensures.value, known.if-len-limit.is) in
+    (size,
+      ap (λ n. take limit (known.borrow-push.new ++ drop n entries)) next
+      ∙ ap (λ it. take limit (it ++ drop (suc at) entries)) added
+      ∙ ap (take limit) (append_assoc found [ entry ] (drop (suc at) entries))
+      ∙ ap (λ it. take limit (found ++ it)) (sym (drop_at entries at known.element-entries.is))
+      ∙ known.loop-at.invariant.1)
+
+pub scanning-scan_leaf-returns {𝓁} : scanning-scan_leaf-returns-goal {𝓁}
+scanning-scan_leaf-returns known =
+    let entries = known.args.entries.now in
+    let found = known.loop-at.found in
+    let ends : (length entries ≤ known.loop-at.at) ⊎ (known.args.limit ≤ length found) =
+      elim known.not-then-at-len.branch [
+        | inl way ↦ inl (omega only (known.len.ensures.value, way.if-at-len.is))
+        | inr way ↦ inr (omega only (way.len-then-at-len.ensures.value, way.if-len-limit.is))
+      ] in
+    known.end-found
+    ∙ sym (scan-ends known.args.limit known.loop-at.at found entries (λ it. it) refl known.loop-at.invariant.0 ends)
+    ∙ known.loop-at.invariant.1
+
+pub scanning-scan_branch-loop-at-init {𝓁} : scanning-scan_branch-loop-at-init-goal {𝓁}
+scanning-scan_branch-loop-at-init generics ghosts known =
+    let children = known.args.children.now in
+    let at = known.route-at.result in
+    let floors : suc at ≡ floor known.args.from.now children = omega only (known.route-at.ensures.value) in
+    let (child, is) = entry-at children at known.route-at.ensures.bounded in
+    (known.requires.room, known.requires.same,
+      scan-starts (inside ghosts.file ghosts.height) (λ child. IsSound ghosts.file ghosts.height (node_of ghosts.file child))
+        known.args.from.now known.args.limit at known.args.found.old children known.requires.sound is floors)
+
+pub scanning-scan_branch-scan_child-requires-clause-same {𝓁} :
+    scanning-scan_branch-scan_child-requires-clause-same-goal {𝓁}
+scanning-scan_branch-scan_child-requires-clause-same generics ghosts known = known.loop-at.invariant.1
+
+pub scanning-scan_branch-scan_child-requires-clause-sound {𝓁} :
+    scanning-scan_branch-scan_child-requires-clause-sound-goal {𝓁}
+scanning-scan_branch-scan_child-requires-clause-sound generics ghosts known =
+    each-at (λ child. IsSound ghosts.file ghosts.height (node_of ghosts.file child)) known.args.children.now
+      known.loop-at.at known.requires.sound.each known.element-children.is
+
+pub scanning-scan_branch-loop-at-preserved {𝓁} : scanning-scan_branch-loop-at-preserved-goal {𝓁}
+scanning-scan_branch-loop-at-preserved generics ghosts known =
+    let from = known.args.from.now in
+    let limit = known.args.limit in
+    let children = known.args.children.now in
+    let within = inside ghosts.file ghosts.height in
+    let at = known.loop-at.at in
+    let found = known.loop-at.found in
+    let new = known.borrow-scan_child-then-len-limit.new in
+    let adds : new ≡ scanned from limit found (within known.element-children.value.1) =
+      known.scan_child.ensures.scans known.in_ok-scan_child.field-0 known.in_ok-scan_child.is in
+    let next : known.at.result ≡ suc at = omega only (known.at.is) in
+    (subst (λ it. length it ≤ limit) (sym adds)
+        (take-short limit (found ++ since from (within known.element-children.value.1))),
+      known.scan_child.ensures.keeps,
+      ap (λ n. scanned from limit new (gather within (drop n children))) next
+      ∙ scan-child within from limit at found new children known.element-children.is adds
+      ∙ known.loop-at.invariant.2)
+
+pub scanning-scan_branch-returns-clause-scans {𝓁} : scanning-scan_branch-returns-clause-scans-goal {𝓁}
+scanning-scan_branch-returns-clause-scans generics ghosts known _ _ =
+    let children = known.args.children.now in
+    let found = known.loop-at.found in
+    let within = inside ghosts.file ghosts.height in
+    let ends : (length children ≤ known.loop-at.at) ⊎ (known.args.limit ≤ length found) =
+      elim known.not-then-at-len.branch [
+        | inl way ↦ inl (omega only (known.len.ensures.value, way.if-at-len.is))
+        | inr way ↦ inr (omega only (way.len-then-at-len.ensures.value, way.if-len-limit.is))
+      ] in
+    known.end-found
+    ∙ sym (scan-ends known.args.limit known.loop-at.at found children
+        (λ it. since known.args.from.now (gather within it)) refl known.loop-at.invariant.0 ends)
+    ∙ known.loop-at.invariant.2

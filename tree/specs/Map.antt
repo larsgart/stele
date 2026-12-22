@@ -60,3 +60,8 @@ floor key (entry ∷ rest) = cond (less key entry.0) 0 (suc (floor key rest))
 abbrev pub StartsEmpty : {V : Type 0} → List (Key × V) → Type 0
 StartsEmpty [] = ⊥
 StartsEmpty (entry ∷ _) = entry.0 ≡ []
+
+-- The entries whose keys aren't less than this one.
+abbrev pub since : {V : Type 0} → Key → List (Key × V) → List (Key × V)
+since _ [] = []
+since key (entry ∷ rest) = cond (less entry.0 key) (since key rest) (entry ∷ since key rest)

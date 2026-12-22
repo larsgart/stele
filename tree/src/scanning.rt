@@ -10,7 +10,19 @@ pub fn scan<P: Pages>(
     limit: usize,
     found: &mut Vec<(Vec<u8>, Vec<u8>)>,
     pages: &mut P,
-) -> Result<(), P::Error> {
+) -> Result<(), P::Error>
+    ghost file: { specs.tree.File }
+    ghost height: { ℕ }
+    requires same { P-Pages.file pages.old ≡ file }
+    requires sound { specs.tree.IsRoot file height root.now }
+    requires room { length found.old ≤ limit }
+    ensures scans {
+        (done : _) → result ≡ Ok done
+        → found.new ≡ specs.tree.scanned from.now limit found.old (specs.tree.root_entries file height root.now)
+    }
+    ensures fails { (error : _) → result ≡ Err error → P-Pages.may_fail error }
+    ensures keeps { P-Pages.file pages.new ≡ file }
+{
     match root {
         None => Ok(()),
         Some(child) => scan_child(child, from, limit, found, pages),
@@ -23,7 +35,19 @@ fn scan_child<P: Pages>(
     limit: usize,
     found: &mut Vec<(Vec<u8>, Vec<u8>)>,
     pages: &mut P,
-) -> Result<(), P::Error> {
+) -> Result<(), P::Error>
+    ghost file: { specs.tree.File }
+    ghost height: { ℕ }
+    requires same { P-Pages.file pages.old ≡ file }
+    requires sound { specs.tree.IsSound file height (specs.tree.node_of file child.now) }
+    requires room { length found.old ≤ limit }
+    ensures scans {
+        (done : _) → result ≡ Ok done
+        → found.new ≡ specs.tree.scanned from.now limit found.old (specs.tree.inside file height child.now)
+    }
+    ensures fails { (error : _) → result ≡ Err error → P-Pages.may_fail error }
+    ensures keeps { P-Pages.file pages.new ≡ file }
+{
     match child {
         Child::Stored(page) => {
             let node = pages.load(*page)?;
@@ -39,22 +63,63 @@ fn scan_under<P: Pages>(
     limit: usize,
     found: &mut Vec<(Vec<u8>, Vec<u8>)>,
     pages: &mut P,
-) -> Result<(), P::Error> {
+) -> Result<(), P::Error>
+    ghost file: { specs.tree.File }
+    ghost height: { ℕ }
+    requires same { P-Pages.file pages.old ≡ file }
+    requires sound { specs.tree.IsSound file height node.now }
+    requires room { length found.old ≤ limit }
+    ensures scans {
+        (done : _) → result ≡ Ok done
+        → found.new ≡ specs.tree.scanned from.now limit found.old (specs.tree.entries_of file height node.now)
+    }
+    ensures fails { (error : _) → result ≡ Err error → P-Pages.may_fail error }
+    ensures keeps { P-Pages.file pages.new ≡ file }
+{
     match node {
         Node::Leaf(entries) => {
-            let mut at = rank(entries, from);
-            while at < entries.len() && found.len() < limit {
-                found.push((entries[at].0.to_vec(), entries[at].1.to_vec()));
-                at += 1;
-            }
+            scan_leaf(entries, from, limit, found);
+            Ok(())
         }
-        Node::Branch(children) => {
-            let mut at = route(children, from);
-            while at < children.len() && found.len() < limit {
-                scan_child(&children[at].1, from, limit, found, pages)?;
-                at += 1;
-            }
-        }
+        Node::Branch(children) => scan_branch(children, from, limit, found, pages),
+    }
+}
+
+fn scan_leaf(entries: &[(Vec<u8>, Vec<u8>)], from: &[u8], limit: usize, found: &mut Vec<(Vec<u8>, Vec<u8>)>)
+    requires sorted { specs.map.Sorted entries.now }
+    requires room { length found.old ≤ limit }
+    ensures { found.new ≡ specs.tree.scanned from.now limit found.old entries.now }
+{
+    let mut at = rank(entries, from);
+    while at < entries.len() && found.len() < limit {
+        found.push((entries[at].0.to_vec(), entries[at].1.to_vec()));
+        at += 1;
+    }
+}
+
+fn scan_branch<P: Pages>(
+    children: &[(Vec<u8>, Child)],
+    from: &[u8],
+    limit: usize,
+    found: &mut Vec<(Vec<u8>, Vec<u8>)>,
+    pages: &mut P,
+) -> Result<(), P::Error>
+    ghost file: { specs.tree.File }
+    ghost height: { ℕ }
+    requires same { P-Pages.file pages.old ≡ file }
+    requires sound { specs.tree.AreKids file height children.now }
+    requires room { length found.old ≤ limit }
+    ensures scans {
+        (done : _) → result ≡ Ok done
+        → found.new ≡ specs.tree.scanned from.now limit found.old (specs.tree.gather (specs.tree.inside file height) children.now)
+    }
+    ensures fails { (error : _) → result ≡ Err error → P-Pages.may_fail error }
+    ensures keeps { P-Pages.file pages.new ≡ file }
+{
+    let mut at = route(children, from);
+    while at < children.len() && found.len() < limit {
+        scan_child(&children[at].1, from, limit, found, pages)?;
+        at += 1;
     }
     Ok(())
 }

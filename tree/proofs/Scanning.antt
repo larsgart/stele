@@ -1,0 +1,124 @@
+-- Scanning a leaf's entries or a branch's children one by one gives what scanning all of them would.
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_at
+from Rattle.tree.crate.proofs.Around use gather-append, routed, upto-less
+from Rattle.tree.crate.proofs.Order use either, less-irrefl, less-trans
+from Rattle.tree.specs.Map use Above, Key, Sorted, StartsEmpty, floor, less, rank, since
+from Rattle.tree.types use nodes-Child as Child
+from Rattle.tree.specs.Tree use Before, Children, Entries, From, IsBranch, gather, scanned
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set, take-append-drop, length-append, length-drop
+from std.List use append-nil, append_assoc, map
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- What comes since a key
+
+pub since-append : (key : Key) (s t : Entries) → since key (s ++ t) ≡ since key s ++ since key t
+since-append _ [] _ = refl
+since-append key (entry ∷ s) t = elim (either (less entry.0 key)) [
+  | inl lt ↦ grind (since-append key s t)
+  | inr is ↦ grind (since-append key s t)
+]
+
+pub since-none : (key : Key) (entries : Entries) → Before entries key → since key entries ≡ []
+since-none _ [] _ = refl
+since-none key (_ ∷ rest) (lt, more) = grind only (since-none key rest more, lt)
+
+pub since-all : (key : Key) (entries : Entries) → From key entries → since key entries ≡ entries
+since-all _ [] _ = refl
+since-all key (_ ∷ rest) (is, more) = grind only (since-all key rest more, is)
+
+above-from : (low key : Key) (entries : Entries) → less low key ≡ false → Above low entries → From key entries
+above-from _ _ [] _ _ = tt
+above-from low key (entry ∷ rest) is (lt, more) =
+    let here : less entry.0 key ≡ false = elim (either (less entry.0 key)) [
+      | inl under ↦ grind (less-trans low entry.0 key lt under)
+      | inr not ↦ not
+    ] in
+    (here, above-from low key rest is more)
+
+pub since-rank : (key : Key) (entries : Entries) → Sorted entries → since key entries ≡ drop (rank key entries) entries
+since-rank _ [] _ = refl
+since-rank key (entry ∷ rest) (above, sorted) = elim (either (less entry.0 key)) [
+  | inl lt ↦ grind only (since-rank key rest sorted, lt)
+  | inr is ↦ grind only (since-all key rest (above-from entry.0 key rest is above), is)
+]
+
+-- ---- Up to a limit
+
+pub take-within : {A : Type 0} (limit : ℕ) (s : List A) → length s ≤ limit → take limit s ≡ s
+take-within zero [] _ = refl
+take-within zero (_ ∷ _) few = absurd (omega)
+take-within (suc _) [] _ = refl
+take-within (suc limit) (a ∷ s) few = ap (λ it. a ∷ it) (take-within limit s (omega))
+
+pub take-full : {A : Type 0} (limit : ℕ) (s t : List A) → length s ≡ limit → take limit (s ++ t) ≡ s
+take-full zero [] _ _ = refl
+take-full zero (_ ∷ _) _ full = absurd (omega)
+take-full (suc _) [] _ full = absurd (omega)
+take-full (suc limit) (a ∷ s) t full = ap (λ it. a ∷ it) (take-full limit s t (omega))
+
+pub take-short : {A : Type 0} (limit : ℕ) (s : List A) → length (take limit s) ≤ limit
+take-short zero _ = omega
+take-short (suc _) [] = omega
+take-short (suc limit) (_ ∷ s) = let rec = take-short limit s in omega
+
+take-again : {A : Type 0} (limit : ℕ) (s t : List A) → take limit (take limit s ++ t) ≡ take limit (s ++ t)
+take-again zero _ _ = refl
+take-again (suc _) [] _ = refl
+take-again (suc limit) (a ∷ s) t = ap (λ it. a ∷ it) (take-again limit s t)
+
+-- ---- One by one
+
+pub entry-at : {A : Type 0} (s : List A) (at : ℕ) → at < length s → (a : A) × (get_elem? s at ≡ Some a)
+entry-at [] _ within = absurd (omega)
+entry-at (a ∷ _) zero _ = (a, refl)
+entry-at (_ ∷ s) (suc at) within = entry-at s at (omega)
+
+-- Nothing more is to be added: either there is nothing left, or there is no room.
+pub scan-ends :
+    {A : Type 0} (limit at : ℕ) (found : Entries) (all : List A) (rest : List A → Entries) → rest [] ≡ []
+    → length found ≤ limit → (length all ≤ at) ⊎ (limit ≤ length found) → take limit (found ++ rest (drop at all)) ≡ found
+scan-ends limit at found all rest none few (inl over) =
+    ap (λ it. take limit (found ++ it)) (ap rest (drop-past at all over) ∙ none)
+    ∙ ap (take limit) (append-nil found) ∙ take-within limit found few
+  where
+    drop-past : {A : Type 0} (at : ℕ) (all : List A) → length all ≤ at → drop at all ≡ []
+    drop-past zero [] _ = refl
+    drop-past (suc _) [] _ = refl
+    drop-past zero (_ ∷ _) over = absurd (omega)
+    drop-past (suc at) (_ ∷ rest) over = drop-past at rest (omega)
+scan-ends limit at found all rest none few (inr full) = take-full limit found (rest (drop at all)) (omega)
+
+pub scan-child :
+    (inside : Child → Entries) (from : Key) (limit at : ℕ) (found next : Entries) (children : Children)
+    {child : Key × Child} → get_elem? children at ≡ Some child → next ≡ scanned from limit found (inside child.1)
+    → scanned from limit next (gather inside (drop (suc at) children))
+      ≡ scanned from limit found (gather inside (drop at children))
+scan-child inside from limit at found next children {child} is adds =
+    let rest = gather inside (drop (suc at) children) in
+    ap (λ it. scanned from limit it rest) adds
+    ∙ take-again limit (found ++ since from (inside child.1)) (since from rest)
+    ∙ ap (take limit) (append_assoc found (since from (inside child.1)) (since from rest))
+    ∙ ap (λ it. take limit (found ++ it)) (sym (since-append from (inside child.1) rest))
+    ∙ ap (λ it. scanned from limit found (gather inside it)) (sym (drop_at children at is))
+
+pub scan-starts :
+    (inside : Child → Entries) (Is : Child → Type 0) (from : Key) (limit at : ℕ) (found : Entries) (children : Children)
+    {child : Key × Child} → IsBranch inside Is children → get_elem? children at ≡ Some child
+    → suc at ≡ floor from children
+    → scanned from limit found (gather inside (drop at children)) ≡ scanned from limit found (gather inside children)
+scan-starts inside Is from limit at found children branch is floors =
+    let (_, before, _) = routed inside Is children at from branch is floors in
+    let s = gather inside (take at children) in
+    let t = gather inside (drop at children) in
+    let whole : gather inside children ≡ s ++ t =
+      ap (gather inside) (sym (take-append-drop at children)) ∙ gather-append inside (take at children) (drop at children) in
+    ap (λ it. take limit (found ++ it))
+      (sym (ap (since from) whole ∙ since-append from s t ∙ ap (λ it. it ++ since from t) (since-none from s before)))

@@ -2,11 +2,12 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.tree.crate.given use
-    nodes-child_sizes-given, nodes-entry_sizes-given, nodes-put_branch-given, nodes-put_child-given, nodes-put_root-given,
+    scanning-scan-given, scanning-scan_child-given, scanning-scan_under-given, scanning-scan_branch-given,
+    scanning-scan_leaf-given, nodes-child_sizes-given, nodes-entry_sizes-given, nodes-put_branch-given, nodes-put_child-given, nodes-put_root-given,
     nodes-put_under-given, nodes-get-given, nodes-get_branch-given, nodes-get_under-given, nodes-get_child-given, cut-given, is_less-given, rank-given, route-given
 from Rattle.tree.crate.proofs.Shapes use pred
 from Rattle.tree.specs.Pages use sum
-from Rattle.tree.specs.Tree use child_sizes, entry_sizes
+from Rattle.tree.specs.Tree use child_sizes, entry_sizes, gather, inside, scanned
 from Rattle.tree.specs.Map use floor, less, rank as rank_of
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
@@ -98,4 +99,36 @@ nodes-child_sizes = record {
   loop-child = λ now.
     (now.sizes ++ child_sizes now.child-iterator ≡ child_sizes now.children.now)
     × (now.total + sum (child_sizes now.child-iterator) ≡ sum (child_sizes now.children.now));
+}
+
+abbrev pub scanning-scan {𝓁} : (generics : _) → (ghosts : _) → scanning-scan-given {𝓁} generics ghosts
+scanning-scan _ ghosts = record { scan_child-ghosts = λ _. record { file = ghosts.file; height = ghosts.height } }
+
+abbrev pub scanning-scan_child {𝓁} : (generics : _) → (ghosts : _) → scanning-scan_child-given {𝓁} generics ghosts
+scanning-scan_child _ ghosts = record {
+  scan_under-ghosts = λ _. record { file = ghosts.file; height = ghosts.height };
+  scan_under-in-Loaded-ghosts = λ _. record { file = ghosts.file; height = ghosts.height };
+}
+
+abbrev pub scanning-scan_under {𝓁} : (generics : _) → (ghosts : _) → scanning-scan_under-given {𝓁} generics ghosts
+scanning-scan_under _ ghosts = record {
+  scan_branch-ghosts = λ _. record { file = ghosts.file; height = pred ghosts.height };
+}
+
+abbrev pub scanning-scan_leaf {𝓁} : scanning-scan_leaf-given {𝓁, _}
+scanning-scan_leaf = record {
+  loop-at = λ now.
+    (length now.found.old ≤ now.limit)
+    × (take now.limit (now.found.old ++ drop now.at now.entries.now)
+      ≡ scanned now.from.now now.limit now.args.found.old now.entries.now);
+}
+
+abbrev pub scanning-scan_branch {𝓁} : (generics : _) → (ghosts : _) → scanning-scan_branch-given {𝓁, _} generics ghosts
+scanning-scan_branch generics ghosts = record {
+  scan_child-ghosts = λ _. record { file = ghosts.file; height = ghosts.height };
+  loop-at = λ now.
+    (length now.found.old ≤ now.limit) × (generics.P-Pages.file now.pages.old ≡ ghosts.file)
+    × (scanned now.from.now now.limit now.found.old
+        (gather (inside ghosts.file ghosts.height) (drop now.at now.children.now))
+      ≡ scanned now.from.now now.limit now.args.found.old (gather (inside ghosts.file ghosts.height) now.children.now));
 }

@@ -1,7 +1,7 @@
 -- Which entries a tree has, and when it is sound. `file` says which node each page holds, and a tree's height counts the
 -- branches above each leaf.
 
-from Rattle.tree.specs.Map use Key, Sorted, StartsEmpty, less, put
+from Rattle.tree.specs.Map use Key, Sorted, StartsEmpty, less, put, since
 from Rattle.tree.specs.Pages use sum
 from Rattle.tree.types use
     Branch, Leaf, Loaded, Stored, nodes-Child as Child, nodes-Node as Node, nodes-Node-Branch-pair-list-view as children_in
@@ -180,3 +180,7 @@ pub record Refilled (file : File) (height : ℕ) (key value : Key) (is_new : Boo
   pub small : sum (child_sizes new) ≤ sum (child_sizes old) + 522
   pub puts : gather (inside file height) new ≡ put key value (gather (inside file height) old)
   pub counts : Counts is_new key value (gather (inside file height) old)
+
+-- A scan adds the entries from this key on, until there are `limit`.
+abbrev pub scanned : Key → ℕ → Entries → Entries → Entries
+scanned from limit found entries = take limit (found ++ since from entries)
