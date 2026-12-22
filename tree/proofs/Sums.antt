@@ -1,0 +1,39 @@
+-- Facts about the sizes of a page's items.
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.tree.specs.Pages use AllSmall, sum
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use append-nil, append_assoc, map
+from std.Path use ap, subst, sym, ◌∙◌
+
+ruleset default_tactic = (auto, append-nil, append_assoc)
+
+pub small-at : (sizes : List ℕ) (i : ℕ) {size : ℕ} → AllSmall sizes → get_elem? sizes i ≡ Some size → size ≤ 1540
+small-at [] _ _ at = grind
+small-at (_ ∷ _) zero (small, _) at = grind
+small-at (_ ∷ rest) (suc i) {size} (_, more) at =
+    let at' : get_elem? rest i ≡ Some size = grind in small-at rest i more at'
+
+pub sum-step :
+    (sizes : List ℕ) (i : ℕ) {size : ℕ} → get_elem? sizes i ≡ Some size
+    → sum (take (suc i) sizes) ≡ sum (take i sizes) + size
+sum-step [] _ at = grind
+sum-step (_ ∷ _) zero at = grind
+sum-step (_ ∷ rest) (suc i) {size} at =
+    let at' : get_elem? rest i ≡ Some size = grind in grind (sum-step rest i at')
+
+pub sum-parts : (sizes : List ℕ) (i : ℕ) → sum (take i sizes) + sum (drop i sizes) ≡ sum sizes
+sum-parts [] i = grind
+sum-parts (_ ∷ _) zero = grind
+sum-parts (_ ∷ rest) (suc i) = grind (sum-parts rest i)
+
+pub sum-all : (sizes : List ℕ) (i : ℕ) → length sizes ≤ i → sum (take i sizes) ≡ sum sizes
+sum-all [] i _ = grind
+sum-all (_ ∷ _) zero over = grind
+sum-all (_ ∷ rest) (suc i) over = grind (sum-all rest i (omega))

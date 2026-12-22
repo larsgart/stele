@@ -1,0 +1,31 @@
+-- What fits in a page of 4,096 bytes: 3 bytes, and the items.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use append-nil, append_assoc, map
+from std.Path use ap, subst, sym, ◌∙◌
+
+abbrev pub sum : List ℕ → ℕ
+sum [] = 0
+sum (size ∷ rest) = size + sum rest
+
+-- An item is a key of at most 512 bytes and a value of at most 1,024, with 4 bytes for their sizes.
+abbrev pub AllSmall : List ℕ → Type 0
+AllSmall [] = ⊤
+AllSmall (size ∷ rest) = (size ≤ 1540) × AllSmall rest
+
+-- A page that was fine until one item grew or came in.
+abbrev pub IsOverfull : List ℕ → Type 0
+IsOverfull sizes = AllSmall sizes × (4093 < sum sizes) × (sum sizes ≤ 4093 + 1540)
+
+-- Both parts have an item, and fit.
+pub record Halves (sizes : List ℕ) (at : ℕ) : Type 0 where
+  pub some_below : 0 < at
+  pub some_above : at < length sizes
+  pub below_fits : sum (take at sizes) ≤ 4093
+  pub above_fits : sum (drop at sizes) ≤ 4093

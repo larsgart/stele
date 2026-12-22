@@ -1,0 +1,158 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+pub mod Laws
+pub mod Order
+pub mod Sums
+
+from Rattle.tree.crate.proofs.Order use
+    Absent, absent-lookup, absent-put, absent-remove, found-key, found-lookup, found-put, found-remove, has-there, puts-there, put-sorted,
+    remove-sorted, floor-beyond, floor-first, floor-length, floor-within, rank-beyond, rank-length, rank-within
+from Rattle.tree.crate.proofs.Sums use small-at, sum-all, sum-parts, sum-step
+from Rattle.tree.crate.needs use
+    cut-loop-below-preserved-goal, cut-overflow_add-below-goal, cut-returns-goal,
+    find-returns-clause-hit-goal, find-returns-clause-miss-goal, put-returns-clause-puts-goal,
+    put-returns-clause-sorted-goal, put-returns-then-not-is_less-clause-puts-goal,
+    put-returns-then-not-is_less-clause-sorted-goal, remove-returns-clause-removes-goal,
+    remove-returns-then-not-is_less-clause-removes-goal, remove-returns-then-not-is_less-clause-sorted-goal
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_clones
+from Rattle.tree.specs.Pages use sum
+from Rattle.tree.specs.Map use Has, Key, Sorted, less, put, rank, remove
+from Rattle.core.specs.Lemmas.Auto use auto
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use append-nil, append_assoc, map
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc, floor-beyond, floor-first, floor-length, floor-within, rank-beyond, rank-length, rank-within)
+
+pub find-returns-clause-hit {𝓁} : find-returns-clause-hit-goal {𝓁}
+find-returns-clause-hit known i is = elim known.after-if-at-len.branch [
+  | inl way ↦
+    let here : i ≡ rank known.args.key.now known.args.entries.now = grind in
+    subst (λ n. Has known.args.entries.now n known.args.key.now) (sym here)
+      (has-there known.args.key.now known.args.entries.now {entry = way.element-entries.value} (grind) (grind))
+  | inr way ↦ grind only (way.value-is, is)
+]
+
+pub find-returns-clause-miss {𝓁} : find-returns-clause-miss-goal {𝓁}
+find-returns-clause-miss known is = elim known.after-if-at-len.branch [
+  | inl way ↦ grind only (way.value-is, is)
+  | inr way ↦
+    let absent : Absent known.args.key.now known.args.entries.now = elim way.not-then-at-len.branch [
+      | inl over ↦ inl (grind)
+      | inr there ↦ inr (there.element-entries.value, (grind), (grind))
+    ] in
+    absent-lookup known.args.key.now known.args.entries.now absent
+]
+
+pub put-returns-then-not-is_less-clause-puts {𝓁} : put-returns-then-not-is_less-clause-puts-goal {𝓁}
+put-returns-then-not-is_less-clause-puts known =
+    let copied : known.to_vec-deref_mut.result ≡ known.args.value.now =
+      equal_clones known.args.value.now known.to_vec-deref_mut.result known.to_vec-deref_mut.ensures.value in
+    let at : known.rank-at.result ≡ rank known.args.key.now known.args.entries.old = grind in
+    let wrote :
+      known.args.entries.new
+      ≡ set known.args.entries.old known.rank-at.result (known.element-value-2.value.0, known.to_vec-deref_mut.result) =
+        grind only (known.deref_mut.ensures.before, known.deref_mut.ensures.after, known.end-value) in
+    wrote ∙ ap (λ it. set known.args.entries.old known.rank-at.result (known.element-value-2.value.0, it)) copied
+    ∙ ap (λ n. set known.args.entries.old n (known.element-value-2.value.0, known.args.value.now)) at
+    ∙ puts-there known.args.key.now known.args.value.now known.args.entries.old
+        {entry = known.element-value.value} {other = known.element-value-2.value} (grind) (grind) (grind)
+
+pub put-returns-then-not-is_less-clause-sorted {𝓁} : put-returns-then-not-is_less-clause-sorted-goal {𝓁}
+put-returns-then-not-is_less-clause-sorted known =
+    subst Sorted (sym (put-returns-then-not-is_less-clause-puts known))
+      (put-sorted known.args.key.now known.args.value.now known.args.entries.old known.requires)
+
+pub put-returns-clause-puts {𝓁} : put-returns-clause-puts-goal {𝓁}
+put-returns-clause-puts known =
+    let absent : Absent known.args.key.now known.args.entries.old = elim known.not-then-at-len.branch [
+      | inl over ↦ inl (grind)
+      | inr there ↦ inr (there.element-value.value, (grind), (grind))
+    ] in
+    let key-copied : known.to_vec.result ≡ known.args.key.now =
+      equal_clones known.args.key.now known.to_vec.result known.to_vec.ensures.value in
+    let value-copied : known.to_vec-2.result ≡ known.args.value.now =
+      equal_clones known.args.value.now known.to_vec-2.result known.to_vec-2.ensures.value in
+    let at : known.rank-at.result ≡ rank known.args.key.now known.args.entries.old = grind in
+    let around : ℕ → Key × Key → List (Key × Key) =
+      λ n entry. take n known.args.entries.old ++ entry ∷ drop n known.args.entries.old in
+    known.insert.ensures.value
+    ∙ ap (λ it. around known.rank-at.result (it, known.to_vec-2.result)) key-copied
+    ∙ ap (λ it. around known.rank-at.result (known.args.key.now, it)) value-copied
+    ∙ ap (λ n. around n (known.args.key.now, known.args.value.now)) at
+    ∙ sym (absent-put known.args.key.now known.args.value.now known.args.entries.old absent)
+
+pub put-returns-clause-sorted {𝓁} : put-returns-clause-sorted-goal {𝓁}
+put-returns-clause-sorted known =
+    subst Sorted (sym (put-returns-clause-puts known))
+      (put-sorted known.args.key.now known.args.value.now known.args.entries.old known.requires)
+
+pub remove-returns-then-not-is_less-clause-removes {𝓁} : remove-returns-then-not-is_less-clause-removes-goal {𝓁}
+remove-returns-then-not-is_less-clause-removes known =
+    let at : known.rank-at.result ≡ rank known.args.key.now known.args.entries.old = grind in
+    let next : known.rank-at.result + 1 ≡ suc (rank known.args.key.now known.args.entries.old) = omega in
+    known.remove.ensures.rest
+    ∙ ap (λ n. take n known.args.entries.old ++ drop (known.rank-at.result + 1) known.args.entries.old) at
+    ∙ ap (λ n. take (rank known.args.key.now known.args.entries.old) known.args.entries.old
+        ++ drop n known.args.entries.old) next
+    ∙ sym (found-remove known.args.key.now known.args.entries.old {entry = known.element-value.value} (grind) (grind))
+
+pub remove-returns-then-not-is_less-clause-sorted {𝓁} : remove-returns-then-not-is_less-clause-sorted-goal {𝓁}
+remove-returns-then-not-is_less-clause-sorted known =
+    subst Sorted (sym (remove-returns-then-not-is_less-clause-removes known))
+      (remove-sorted known.args.key.now known.args.entries.old known.requires)
+
+pub remove-returns-clause-removes {𝓁} : remove-returns-clause-removes-goal {𝓁}
+remove-returns-clause-removes known =
+    let absent : Absent known.args.key.now known.args.entries.old = elim known.not-then-at-len.branch [
+      | inl over ↦ inl (grind)
+      | inr there ↦ inr (there.element-value.value, (grind), (grind))
+    ] in
+    known.end-entries ∙ sym (absent-remove known.args.key.now known.args.entries.old absent)
+
+pub cut-overflow_add-below {𝓁} : cut-overflow_add-below-goal {𝓁}
+cut-overflow_add-below known =
+    let small = small-at known.args.sizes.now known.loop-below.at known.requires.0 known.element-sizes.is in grind
+
+pub cut-loop-below-preserved {𝓁} : cut-loop-below-preserved-goal {𝓁}
+cut-loop-below-preserved known =
+    let sizes = known.args.sizes.now in
+    let small = small-at sizes known.loop-below.at known.requires.0 known.element-sizes.is in
+    let next : known.at.result ≡ suc known.loop-below.at = omega in
+    let step = sum-step sizes known.loop-below.at known.element-sizes.is in
+    let below : known.below.result ≡ sum (take known.at.result sizes) =
+      known.below.is ∙ ap (λ n. n + known.element-sizes.value) known.loop-below.invariant.1 ∙ sym step
+      ∙ ap (λ n. sum (take n sizes)) (sym next) in
+    let cases : (known.at.result < length sizes) ⊎ (length sizes ≤ known.at.result) = omega in
+    let within : known.at.result < length sizes =
+      elim cases [
+        | inl lt ↦ lt
+        | inr over ↦ let all = sum-all sizes known.at.result over in grind
+      ] in
+    (known.loop-below.invariant.0, below, within, (grind))
+
+pub cut-returns {𝓁} : cut-returns-goal {𝓁}
+cut-returns known =
+    let sizes = known.args.sizes.now in
+    let small = small-at sizes known.loop-below.at known.requires.0 known.element-sizes.is in
+    let parts = sum-parts sizes known.loop-below.at in
+    let cases : (0 < known.loop-below.at) ⊎ (known.loop-below.at ≡ 0) = omega in
+    let some : 0 < known.loop-below.at =
+      elim cases [
+        | inl lt ↦ lt
+        | inr is ↦
+          let nothing : known.loop-below.below ≡ 0 =
+            known.loop-below.invariant.1 ∙ ap (λ n. sum (take n sizes)) is in grind
+      ] in
+    record {
+      some_below = some;
+      some_above = known.loop-below.invariant.2;
+      below_fits = grind;
+      above_fits = grind;
+    }

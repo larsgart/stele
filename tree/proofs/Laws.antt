@@ -1,0 +1,95 @@
+-- That specs/Map.antt describes a map: what is put is found, what is removed isn't, and no other key changes.
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.tree.crate.proofs.Order use above-trans, either, less-irrefl, less-same, less-trans
+from Rattle.tree.specs.Map use Above, Key, Sorted, less, lookup, put, remove
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use append-nil, append_assoc, map
+from std.Path use ap, subst, sym, ◌∙◌
+
+ruleset default_tactic = (auto, append-nil, append_assoc)
+
+-- One of the two is less.
+abbrev pub Differ : Key → Key → Type 0
+Differ a b = (less a b ≡ true) ⊎ (less b a ≡ true)
+
+pub lookup-put :
+    {V : Type 0} (key : Key) (value : V) (entries : List (Key × V)) → lookup key (put key value entries) ≡ Some value
+lookup-put key value [] = grind (less-irrefl key)
+lookup-put key value (head ∷ rest) = elim (either (less head.0 key)) [
+  | inl is ↦ grind (lookup-put key value rest)
+  | inr is ↦ elim (either (less key head.0)) [
+    | inl lt ↦ grind (less-irrefl key)
+    | inr ge ↦ grind (less-irrefl key)
+  ]
+]
+
+less-not : (a b : Key) → less a b ≡ true → less b a ≡ false
+less-not a b lt = elim (either (less b a)) [
+  | inl gt ↦ grind (less-trans a b a lt gt, less-irrefl a)
+  | inr ge ↦ ge
+]
+
+pub lookup-put-other :
+    {V : Type 0} (key other : Key) (value : V) (entries : List (Key × V)) → Differ key other
+    → lookup other (put key value entries) ≡ lookup other entries
+lookup-put-other key other value [] (inl lt) = grind
+lookup-put-other key other value [] (inr gt) = grind (less-not other key gt)
+lookup-put-other key other value (head ∷ rest) differ = elim (either (less head.0 key)) [
+  | inl is ↦ grind (lookup-put-other key other value rest differ)
+  | inr is ↦ elim (either (less key head.0)) [
+    | inl lt ↦ elim differ [
+      | inl before ↦ grind
+      | inr after ↦
+        let far : less other head.0 ≡ true = less-trans other key head.0 after lt in
+        grind (less-not other key after, less-not other head.0 far)
+    ]
+    | inr ge ↦
+      let same : head.0 ≡ key = less-same head.0 key is ge in
+      elim differ [ inl before ↦ grind | inr after ↦ grind (less-not other key after) ]
+  ]
+]
+
+lookup-above :
+    {V : Type 0} (key : Key) (entries : List (Key × V)) → Above key entries → lookup key entries ≡ None
+lookup-above _ [] _ = refl
+lookup-above key (head ∷ _) (lt, _) = grind (less-not key head.0 lt)
+
+pub lookup-remove :
+    {V : Type 0} (key : Key) (entries : List (Key × V)) → Sorted entries → lookup key (remove key entries) ≡ None
+lookup-remove _ [] _ = refl
+lookup-remove key (head ∷ rest) (above, sorted) = elim (either (less head.0 key)) [
+  | inl is ↦ grind (lookup-remove key rest sorted)
+  | inr is ↦ elim (either (less key head.0)) [
+    | inl lt ↦ grind
+    | inr ge ↦
+      let same : head.0 ≡ key = less-same head.0 key is ge in
+      let after : Above key rest = subst (λ it. Above it rest) same above in
+      grind (lookup-above key rest after)
+  ]
+]
+
+pub lookup-remove-other :
+    {V : Type 0} (key other : Key) (entries : List (Key × V)) → Sorted entries → Differ key other
+    → lookup other (remove key entries) ≡ lookup other entries
+lookup-remove-other _ _ [] _ _ = refl
+lookup-remove-other key other (head ∷ rest) (above, sorted) differ = elim (either (less head.0 key)) [
+  | inl is ↦ grind (lookup-remove-other key other rest sorted differ)
+  | inr is ↦ elim (either (less key head.0)) [
+    | inl lt ↦ grind
+    | inr ge ↦
+      let same : head.0 ≡ key = less-same head.0 key is ge in
+      elim differ [
+        | inl before ↦ grind
+        | inr after ↦
+          let first : Above other rest = above-trans other key rest after (subst (λ it. Above it rest) same above) in
+          grind (less-not other key after, lookup-above other rest first)
+      ]
+  ]
+]

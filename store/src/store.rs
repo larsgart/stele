@@ -4,7 +4,7 @@
 //! free. No list of the free pages is kept on disk: opening the store walks the tree, and what it doesn't meet is free.
 
 use crate::disk::{Disk, FileDisk};
-use crate::node::{MAX_KEY, MAX_VALUE, Node, PAGE, find, number, route};
+use crate::node::{MAX_KEY, MAX_VALUE, Node, PAGE, number};
 use crate::{Error, Result};
 use std::collections::BTreeMap;
 
@@ -137,10 +137,12 @@ impl<D: Disk> Store<D> {
             };
             match node {
                 Node::Leaf(entries) => {
-                    let (at, is_there) = find(entries, key);
-                    return Ok(if is_there { Some(entries[at].1.clone()) } else { None });
+                    return Ok(match tree::find(entries, key) {
+                        Some(at) => Some(entries[at].1.clone()),
+                        None => None,
+                    });
                 }
-                Node::Branch(children) => page = children[route(children, key)].1,
+                Node::Branch(children) => page = children[tree::route(children, key)].1,
             }
         }
         Err(Error::Corrupt("the tree is too deep"))
@@ -178,7 +180,7 @@ impl<D: Disk> Store<D> {
             };
             match node {
                 Node::Leaf(entries) => {
-                    let (mut at, _) = find(entries, from);
+                    let mut at = tree::rank(entries, from);
                     while at < entries.len() && found.len() < limit {
                         found.push((entries[at].0.clone(), entries[at].1.clone()));
                         at += 1;
@@ -187,7 +189,7 @@ impl<D: Disk> Store<D> {
                 }
                 Node::Branch(children) => {
                     let mut pages = Vec::new();
-                    for (_, child) in children[route(children, from)..].iter() {
+                    for (_, child) in children[tree::route(children, from)..].iter() {
                         pages.push(*child);
                     }
                     pages
@@ -303,16 +305,12 @@ impl<D: Disk> Store<D> {
         let mut node = self.take(page)?;
         match &mut node {
             Node::Leaf(entries) => {
-                let (at, is_there) = find(entries, key);
-                if is_there {
-                    entries[at].1 = value.to_vec();
-                } else {
-                    entries.insert(at, (key.to_vec(), value.to_vec()));
+                if tree::put(entries, key, value) {
                     self.tree.entries += 1;
                 }
             }
             Node::Branch(children) => {
-                let at = route(children, key);
+                let at = tree::route(children, key);
                 let (child, more) = self.put_under(children[at].1, key, value, depth + 1)?;
                 children[at].1 = child;
                 if let Some(right) = more {
@@ -347,15 +345,13 @@ impl<D: Disk> Store<D> {
         let mut node = self.take(page)?;
         let is_empty = match &mut node {
             Node::Leaf(entries) => {
-                let (at, is_there) = find(entries, key);
-                if !is_there {
+                if !tree::remove(entries, key) {
                     return Err(Error::Corrupt("a key has moved"));
                 }
-                entries.remove(at);
                 entries.is_empty()
             }
             Node::Branch(children) => {
-                let at = route(children, key);
+                let at = tree::route(children, key);
                 match self.delete_under(children[at].1, key, depth + 1)? {
                     Some(child) => {
                         children[at].1 = child;
@@ -536,6 +532,9 @@ impl<D: Disk> Store<D> {
                 *entries += own.len() as u64;
             }
             Node::Branch(children) => {
+                if !children[0].0.is_empty() {
+                    return Err(Error::Corrupt("a branch's first key isn't empty"));
+                }
                 for at in 0..children.len() {
                     let from = if at == 0 { low } else { Some(children[at].0.as_slice()) };
                     let to = if at + 1 < children.len() { Some(children[at + 1].0.as_slice()) } else { high };

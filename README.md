@@ -2,7 +2,7 @@
 
 An embedded, transactional key-value store with indexes, written and verified in
 [Rattle](https://github.com/anthropics/rattle). Research: the store works and is tested, but only D0's small
-program is proved.
+program and the store's page code are proved.
 
 - **Scope:** ordered map, ACID transactions with one writer, secondary indexes. No SQL, no planner, no replication.
 - **Design:** a copy-on-write B+tree whose root is switched by one small write, as in LMDB.
@@ -36,8 +36,9 @@ them) and `proofs/Theorem.antt` (what is promised). The checker reads the rest.
 
 ## D1
 
-`store/` is the B+tree store: get, put, delete, ordered scans, commit and rollback. **None of it is proved.** `./check.sh`
-builds it and runs 30,000 random histories against a plain map, in about a minute.
+`store/` is the B+tree store: get, put, delete, ordered scans, commit and rollback. **It isn't proved,** apart from its page
+code (D2). `./check.sh` builds it and runs 30,000 random histories against a plain map. That takes about a minute, and the
+first run some minutes more, to verify Rattle's standard library.
 
 - **Tested:** the simulated disk follows D0's assumptions. It cuts commits off at any write or sync, fails syncs, and
   after a crash keeps any mix of the unsynced bytes. Each time, the store must hold all of the last commit or none of
@@ -46,6 +47,19 @@ builds it and runs 30,000 random histories against a plain map, in about a minut
   that aren't simulated.
 - **Limits:** a key has at most 512 bytes and a value 1,024. Opening reads the whole tree to find the free pages. Pages
   have no checksums, and nothing stops two programs from opening the same file, which would damage it.
+
+## D2, in progress
+
+`tree/` is the store's page code, verified. To trust it, read `specs/Map.antt`, `specs/Pages.antt` and the contracts in
+`src/lib.rt`.
+
+- **Proved, of one page:** finding, putting and removing an entry do to a leaf what they do to a sorted map, and keep it
+  sorted. A branch routes a key to the child that has it. A page that is too full splits into two that fit, neither
+  empty.
+- **Proved, of the definitions:** they describe a map (`proofs/Laws.antt`). What was put is found, what was removed
+  isn't, and no other key changes.
+- **Not proved yet:** the tree over many pages, so put and delete through branches, joining pages, and scans. The store
+  isn't proved to call the page code as its contracts ask, such as with sorted entries.
 
 ## License
 

@@ -1,9 +1,12 @@
 load("@rattle//bazel:rules.bzl", "rattle_library")
 
-# D1 is tested and not proved. D2 and D3 prove it.
+# Tested and not proved, but for what it does to the entries of a page, which is in //tree.
 rattle_library(
     name = "store",
     proved = False,
     visibility = ["//visibility:public"],
-    deps = ["@rattle//library/std"],
+    deps = [
+        "//tree",
+        "@rattle//library/std",
+    ],
 )

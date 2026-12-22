@@ -1,0 +1,254 @@
+-- Facts about the order of keys, and about sorted lists.
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.tree.specs.Map use Above, Has, Key, Sorted, StartsEmpty, floor, less, lookup, put, rank, remove
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use append-nil, append_assoc, map
+from std.Path use ap, subst, sym, ◌∙◌
+
+ruleset default_tactic = (auto, append-nil, append_assoc)
+
+pub either : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+either true = inl refl
+either false = inr refl
+
+pub less-irrefl : (a : Key) → less a a ≡ false
+less-irrefl [] = refl
+less-irrefl (x ∷ a) = grind (less-irrefl a)
+
+pub less-trans : (a b c : Key) → less a b ≡ true → less b c ≡ true → less a c ≡ true
+less-trans _ [] _ p _ = grind
+less-trans _ (_ ∷ _) [] _ q = grind
+less-trans [] (_ ∷ _) (_ ∷ _) _ _ = refl
+less-trans (x ∷ a) (y ∷ b) (z ∷ c) p q = grind (less-trans a b c)
+
+-- Two keys of which neither is less are the same.
+pub less-same : (a b : Key) → less a b ≡ false → less b a ≡ false → a ≡ b
+less-same [] [] _ _ = refl
+less-same [] (_ ∷ _) p _ = grind
+less-same (_ ∷ _) [] _ q = grind
+less-same (x ∷ a) (y ∷ b) p q = grind (less-same a b)
+
+pub above-trans : {V : Type 0} (a b : Key) (rest : List (Key × V)) → less a b ≡ true → Above b rest → Above a rest
+above-trans _ _ [] _ _ = tt
+above-trans a b (entry ∷ rest) p (q, more) = (less-trans a b entry.0 p q, above-trans a b rest p more)
+
+pub above-at :
+    {V : Type 0} (key : Key) (rest : List (Key × V)) (i : ℕ) {entry : Key × V} → Above key rest
+    → get_elem? rest i ≡ Some entry → less key entry.0 ≡ true
+above-at _ [] _ _ at = grind
+above-at _ (_ ∷ _) zero (p, _) at = grind
+above-at key (_ ∷ rest) (suc i) {entry} (_, more) at =
+    let at' : get_elem? rest i ≡ Some entry = grind in above-at key rest i more at'
+
+pub rank-length : {V : Type 0} (key : Key) (entries : List (Key × V)) → rank key entries ≤ length entries
+rank-length _ [] = grind
+rank-length key (_ ∷ rest) = grind (rank-length key rest)
+
+pub floor-length : {V : Type 0} (key : Key) (entries : List (Key × V)) → floor key entries ≤ length entries
+floor-length _ [] = grind
+floor-length key (_ ∷ rest) = grind (floor-length key rest)
+
+-- An entry whose key is less lies below the rank, and one whose key isn't lies at it or beyond.
+pub rank-beyond :
+    {V : Type 0} (key : Key) (entries : List (Key × V)) (i : ℕ) {entry : Key × V} → Sorted entries
+    → get_elem? entries i ≡ Some entry → less entry.0 key ≡ true → suc i ≤ rank key entries
+rank-beyond _ [] _ _ at _ = grind
+rank-beyond key (_ ∷ _) zero _ at p = grind
+rank-beyond key (head ∷ rest) (suc i) {entry} (above, sorted) at p =
+    let at' : get_elem? rest i ≡ Some entry = grind in
+    let first : less head.0 key ≡ true = less-trans head.0 entry.0 key (above-at head.0 rest i above at') p in
+    grind (rank-beyond key rest i sorted at' p)
+
+pub rank-within :
+    {V : Type 0} (key : Key) (entries : List (Key × V)) (i : ℕ) {entry : Key × V}
+    → get_elem? entries i ≡ Some entry → less entry.0 key ≡ false → rank key entries ≤ i
+rank-within _ [] _ at _ = grind
+rank-within key (_ ∷ _) zero at p = grind
+rank-within key (_ ∷ rest) (suc i) {entry} at p =
+    let at' : get_elem? rest i ≡ Some entry = grind in grind (rank-within key rest i at' p)
+
+pub floor-within :
+    {V : Type 0} (key : Key) (entries : List (Key × V)) (i : ℕ) {entry : Key × V}
+    → get_elem? entries i ≡ Some entry → less key entry.0 ≡ true → floor key entries ≤ i
+floor-within _ [] _ at _ = grind
+floor-within key (_ ∷ _) zero at p = grind
+floor-within key (_ ∷ rest) (suc i) {entry} at p =
+    let at' : get_elem? rest i ≡ Some entry = grind in grind (floor-within key rest i at' p)
+
+pub floor-beyond :
+    {V : Type 0} (key : Key) (entries : List (Key × V)) (i : ℕ) {entry : Key × V} → Sorted entries
+    → get_elem? entries i ≡ Some entry → less key entry.0 ≡ false → suc i ≤ floor key entries
+floor-beyond _ [] _ _ at _ = grind
+floor-beyond key (_ ∷ _) zero _ at p = grind
+floor-beyond key (head ∷ rest) (suc i) {entry} (above, sorted) at p =
+    let at' : get_elem? rest i ≡ Some entry = grind in
+    let first : less key head.0 ≡ false =
+      elim (either (less key head.0)) [
+        | inl is ↦ grind (less-trans key head.0 entry.0 is (above-at head.0 rest i above at'))
+        | inr is ↦ is
+      ] in
+    grind (floor-beyond key rest i sorted at' p)
+
+pub floor-first : {V : Type 0} (key : Key) (entries : List (Key × V)) → StartsEmpty entries → 1 ≤ floor key entries
+floor-first _ [] none = absurd none
+floor-first key (entry ∷ rest) is =
+    let not-less : less key entry.0 ≡ false = subst (λ it. less key it ≡ false) (sym is) refl in grind
+
+-- The entry at the rank, if its key isn't greater either, is the key's own.
+pub found-key :
+    {V : Type 0} (key : Key) (entries : List (Key × V)) {entry : Key × V}
+    → get_elem? entries (rank key entries) ≡ Some entry → less key entry.0 ≡ false → entry.0 ≡ key
+found-key _ [] at _ = grind
+found-key key (head ∷ rest) {entry} at not-less = elim (either (less head.0 key)) [
+  | inl is ↦
+    let at' : get_elem? rest (rank key rest) ≡ Some entry = grind in found-key key rest at' not-less
+  | inr is ↦
+    let same : head ≡ entry = grind in
+    less-same entry.0 key (subst (λ it. less it.0 key ≡ false) same is) not-less
+]
+
+pub found-lookup :
+    {V : Type 0} (key : Key) (entries : List (Key × V)) {entry : Key × V}
+    → get_elem? entries (rank key entries) ≡ Some entry → less key entry.0 ≡ false
+    → lookup key entries ≡ Some entry.1
+found-lookup _ [] at _ = grind
+found-lookup key (head ∷ rest) {entry} at not-less = elim (either (less head.0 key)) [
+  | inl is ↦
+    let at' : get_elem? rest (rank key rest) ≡ Some entry = grind in grind (found-lookup key rest at' not-less)
+  | inr is ↦ let same : head ≡ entry = grind in grind
+]
+
+pub found-put :
+    {V : Type 0} (key : Key) (value : V) (entries : List (Key × V)) {entry : Key × V}
+    → get_elem? entries (rank key entries) ≡ Some entry → less key entry.0 ≡ false
+    → put key value entries ≡ set entries (rank key entries) (key, value)
+found-put _ _ [] at _ = grind
+found-put key value (head ∷ rest) {entry} at not-less = elim (either (less head.0 key)) [
+  | inl is ↦
+    let at' : get_elem? rest (rank key rest) ≡ Some entry = grind in grind (found-put key value rest at' not-less)
+  | inr is ↦ let same : head ≡ entry = grind in grind
+]
+
+pub found-remove :
+    {V : Type 0} (key : Key) (entries : List (Key × V)) {entry : Key × V}
+    → get_elem? entries (rank key entries) ≡ Some entry → less key entry.0 ≡ false
+    → remove key entries ≡ take (rank key entries) entries ++ drop (suc (rank key entries)) entries
+found-remove _ [] at _ = grind
+found-remove key (head ∷ rest) {entry} at not-less = elim (either (less head.0 key)) [
+  | inl is ↦
+    let at' : get_elem? rest (rank key rest) ≡ Some entry = grind in
+    let next : rank key (head ∷ rest) ≡ suc (rank key rest) = grind only (is) in
+    let left : remove key (head ∷ rest) ≡ head ∷ remove key rest = grind only (is) in
+    left ∙ ap (λ it. head ∷ it) (found-remove key rest at' not-less)
+    ∙ sym (ap (λ n. take n (head ∷ rest) ++ drop (suc n) (head ∷ rest)) next)
+  | inr is ↦ let same : head ≡ entry = grind in grind
+]
+
+-- There is no entry at the rank, or it has a greater key.
+abbrev pub Absent : {V : Type 0} → Key → List (Key × V) → Type 0
+Absent {V} key entries =
+    (length entries ≤ rank key entries)
+    ⊎ ((entry : Key × V) × (get_elem? entries (rank key entries) ≡ Some entry) × (less key entry.0 ≡ true))
+
+absent-rest :
+    {V : Type 0} (key : Key) (head : Key × V) (rest : List (Key × V)) → less head.0 key ≡ true
+    → Absent key (head ∷ rest) → Absent key rest
+absent-rest key head rest is (inl beyond) = inl (grind)
+absent-rest key head rest is (inr (entry, at, less)) = inr (entry, (grind), less)
+
+absent-head :
+    {V : Type 0} (key : Key) (head : Key × V) (rest : List (Key × V)) → less head.0 key ≡ false
+    → Absent key (head ∷ rest) → less key head.0 ≡ true
+absent-head key head rest is (inl beyond) = grind
+absent-head key head rest is (inr (entry, at, less)) = let same : head ≡ entry = grind in grind
+
+pub absent-lookup :
+    {V : Type 0} (key : Key) (entries : List (Key × V)) → Absent key entries → lookup key entries ≡ None
+absent-lookup _ [] _ = refl
+absent-lookup key (head ∷ rest) not-less = elim (either (less head.0 key)) [
+  | inl is ↦ grind (absent-lookup key rest (absent-rest key head rest is not-less))
+  | inr is ↦ grind (absent-head key head rest is not-less)
+]
+
+pub absent-put :
+    {V : Type 0} (key : Key) (value : V) (entries : List (Key × V)) → Absent key entries
+    → put key value entries ≡ take (rank key entries) entries ++ (key, value) ∷ drop (rank key entries) entries
+absent-put _ _ [] _ = refl
+absent-put key value (head ∷ rest) not-less = elim (either (less head.0 key)) [
+  | inl is ↦ grind (absent-put key value rest (absent-rest key head rest is not-less))
+  | inr is ↦ grind (absent-head key head rest is not-less)
+]
+
+pub absent-remove :
+    {V : Type 0} (key : Key) (entries : List (Key × V)) → Absent key entries → remove key entries ≡ entries
+absent-remove _ [] _ = refl
+absent-remove key (head ∷ rest) not-less = elim (either (less head.0 key)) [
+  | inl is ↦ grind (absent-remove key rest (absent-rest key head rest is not-less))
+  | inr is ↦ grind (absent-head key head rest is not-less)
+]
+
+above-put :
+    {V : Type 0} (low key : Key) (value : V) (entries : List (Key × V)) → less low key ≡ true → Above low entries
+    → Above low (put key value entries)
+above-put _ _ _ [] p _ = (p, tt)
+above-put low key value (head ∷ rest) p (q, more) = elim (either (less head.0 key)) [
+  | inl is ↦ let rec : Above low (put key value rest) = above-put low key value rest p more in grind
+  | inr is ↦ elim (either (less key head.0)) [ inl lt ↦ grind | inr ge ↦ grind ]
+]
+
+pub put-sorted :
+    {V : Type 0} (key : Key) (value : V) (entries : List (Key × V)) → Sorted entries
+    → Sorted (put key value entries)
+put-sorted _ _ [] _ = (tt, tt)
+put-sorted key value (head ∷ rest) (above, sorted) = elim (either (less head.0 key)) [
+  | inl is ↦
+    let first : Above head.0 (put key value rest) = above-put head.0 key value rest is above in
+    let then : Sorted (put key value rest) = put-sorted key value rest sorted in grind
+  | inr is ↦ elim (either (less key head.0)) [
+    | inl lt ↦ let first : Above key rest = above-trans key head.0 rest lt above in grind
+    | inr ge ↦ let same : head.0 ≡ key = less-same head.0 key is ge in grind
+  ]
+]
+
+above-remove :
+    {V : Type 0} (low key : Key) (entries : List (Key × V)) → Above low entries → Above low (remove key entries)
+above-remove _ _ [] _ = tt
+above-remove low key (head ∷ rest) (q, more) = elim (either (less head.0 key)) [
+  | inl is ↦ let rec : Above low (remove key rest) = above-remove low key rest more in grind
+  | inr is ↦ elim (either (less key head.0)) [ inl lt ↦ grind | inr ge ↦ grind ]
+]
+
+pub remove-sorted :
+    {V : Type 0} (key : Key) (entries : List (Key × V)) → Sorted entries → Sorted (remove key entries)
+remove-sorted _ [] _ = tt
+remove-sorted key (head ∷ rest) (above, sorted) = elim (either (less head.0 key)) [
+  | inl is ↦
+    let first : Above head.0 (remove key rest) = above-remove head.0 key rest above in
+    let then : Sorted (remove key rest) = remove-sorted key rest sorted in grind
+  | inr is ↦ elim (either (less key head.0)) [ inl lt ↦ grind | inr ge ↦ grind ]
+]
+
+-- What the code does at the rank, as it does it.
+pub puts-there :
+    {V : Type 0} (key : Key) (value : V) (entries : List (Key × V)) {entry other : Key × V}
+    → get_elem? entries (rank key entries) ≡ Some entry → get_elem? entries (rank key entries) ≡ Some other
+    → less key entry.0 ≡ false → set entries (rank key entries) (other.0, value) ≡ put key value entries
+puts-there key value entries {entry} {other} at at' not-less =
+    let same : entry ≡ other = grind only (at, at') in
+    let is : other.0 ≡ key = ap (λ it. it.0) (sym same) ∙ found-key key entries at not-less in
+    ap (λ it. set entries (rank key entries) (it, value)) is ∙ sym (found-put key value entries at not-less)
+
+pub has-there :
+    {V : Type 0} (key : Key) (entries : List (Key × V)) {entry : Key × V}
+    → get_elem? entries (rank key entries) ≡ Some entry → less key entry.0 ≡ false
+    → Has entries (rank key entries) key
+has-there key entries {entry} at not-less =
+    (entry.1, at ∙ ap (λ it. Some (it, entry.1)) (found-key key entries at not-less),
+      found-lookup key entries at not-less)

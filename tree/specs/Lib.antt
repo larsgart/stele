@@ -1,0 +1,5 @@
+-- To trust this crate, read Map, Pages and the clauses in src/.
+pub mod Map
+pub mod Pages
+pub use Rattle.tree.specs.Map as map
+pub use Rattle.tree.specs.Pages as pages

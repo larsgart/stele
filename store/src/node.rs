@@ -6,7 +6,8 @@
 
 use crate::{Error, Result};
 
-pub const PAGE: usize = 4096;
+pub use tree::PAGE;
+
 pub const MAX_KEY: usize = 512;
 pub const MAX_VALUE: usize = 1024;
 
@@ -96,36 +97,22 @@ impl Node {
         Ok(Node::Branch(children))
     }
 
-    /// Moves the upper half into a new node, and returns that with the first key it may hold. Each entry is at most
-    /// 1,540 bytes, and a node outgrows its page by at most one. The cut is within half an entry of the middle, so
-    /// neither half is over 3,600 bytes.
+    /// Moves the upper half into a new node, and returns that with the first key it may hold.
     pub fn split(&mut self) -> (Vec<u8>, Node) {
-        let half = self.size() / 2;
-        let mut size = HEADER;
-        let mut at = 0;
+        let mut sizes = Vec::new();
         match self {
             Node::Leaf(entries) => {
-                loop {
-                    let next = 4 + entries[at].0.len() + entries[at].1.len();
-                    if size + next / 2 > half {
-                        break;
-                    }
-                    size += next;
-                    at += 1;
+                for (key, value) in entries.iter() {
+                    sizes.push(4 + key.len() + value.len());
                 }
-                let upper = entries.split_off(at);
+                let upper = entries.split_off(tree::cut(&sizes));
                 (upper[0].0.clone(), Node::Leaf(upper))
             }
             Node::Branch(children) => {
-                loop {
-                    let next = 10 + children[at].0.len();
-                    if size + next / 2 > half {
-                        break;
-                    }
-                    size += next;
-                    at += 1;
+                for (key, _) in children.iter() {
+                    sizes.push(10 + key.len());
                 }
-                let mut upper = children.split_off(at);
+                let mut upper = children.split_off(tree::cut(&sizes));
                 let first = std::mem::take(&mut upper[0].0);
                 (first, Node::Branch(upper))
             }
@@ -147,36 +134,6 @@ impl Node {
             _ => Err(Error::Corrupt("two siblings differ in depth")),
         }
     }
-}
-
-/// Where the key is, or else where it would go.
-pub fn find(entries: &[(Vec<u8>, Vec<u8>)], key: &[u8]) -> (usize, bool) {
-    let mut low = 0;
-    let mut high = entries.len();
-    while low < high {
-        let middle = low + (high - low) / 2;
-        if entries[middle].0.as_slice() < key {
-            low = middle + 1;
-        } else {
-            high = middle;
-        }
-    }
-    (low, low < entries.len() && entries[low].0.as_slice() == key)
-}
-
-/// Which child has the key.
-pub fn route(children: &[(Vec<u8>, u64)], key: &[u8]) -> usize {
-    let mut low = 1;
-    let mut high = children.len();
-    while low < high {
-        let middle = low + (high - low) / 2;
-        if children[middle].0.as_slice() <= key {
-            low = middle + 1;
-        } else {
-            high = middle;
-        }
-    }
-    low - 1
 }
 
 fn push_size(page: &mut Vec<u8>, size: usize) {

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Builds the store with Rattle and tests it on 30,000 random histories with crashes. RATTLE is where Rattle is set up.
+# Verifies the tree's page code, builds the store on it, and tests that on 30,000 random histories with crashes. RATTLE is where Rattle is set up.
 set -euo pipefail
 cd "$(dirname "$0")"
 RATTLE=${RATTLE:-$HOME/.local/opt/rattle}
 source "$RATTLE/env.sh"
 [ -e rattle ] || ln -s "$RATTLE/src/rattle" rattle
-bazel build //store/torture
+bazel build //tree //store/torture
 
 runs=()
 for part in 0 1 2 3 4 5; do
@@ -13,4 +13,4 @@ for part in 0 1 2 3 4 5; do
     runs+=($!)
 done
 for run in "${runs[@]}"; do wait "$run"; done
-echo "The store passes."
+echo "The page code is verified, and the store passes."

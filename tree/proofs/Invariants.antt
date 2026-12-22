@@ -1,0 +1,46 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.tree.crate.given use cut-given, is_less-given, rank-given, route-given
+from Rattle.tree.specs.Pages use sum
+from Rattle.tree.specs.Map use floor, less, rank as rank_of
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use append-nil, append_assoc, map
+from std.Path use ap, subst, sym, ◌∙◌
+
+abbrev pub is_less {𝓁} : is_less-given {𝓁, _}
+is_less = record {
+  loop-right = λ now. less now.left.now now.right.now ≡ less now.one.now now.other.now;
+  loop-right-measure = λ now. length now.right;
+}
+
+abbrev pub rank {𝓁} : rank-given {𝓁, _}
+rank = record {
+  loop-low = λ now.
+    (now.low ≤ rank_of now.key.now now.entries.now) × (rank_of now.key.now now.entries.now ≤ now.high)
+    × (now.high ≤ length now.entries.now);
+  loop-low-measure = λ now. now.high - now.low;
+}
+
+abbrev pub route {𝓁} : route-given {𝓁, _}
+route = record {
+  loop-low = λ now.
+    (1 ≤ now.low) × (now.low ≤ floor now.key.now now.children.now)
+    × (floor now.key.now now.children.now ≤ now.high) × (now.high ≤ length now.children.now);
+  loop-low-measure = λ now. now.high - now.low;
+}
+
+abbrev pub cut {𝓁} : cut-given {𝓁, _}
+cut = record {
+  loop-size = λ now. now.total + sum now.size-iterator ≡ sum now.sizes.now;
+  loop-below = λ now.
+    (now.total ≡ sum now.sizes.now) × (now.below ≡ sum (take now.at now.sizes.now))
+    × (now.at < length now.sizes.now) × (2 * now.below ≤ now.total + 1540);
+  loop-below-measure = λ now. length now.sizes - now.at;
+}

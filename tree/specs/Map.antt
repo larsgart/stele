@@ -1,0 +1,62 @@
+-- What a sorted map is: a list of entries whose keys increase, and how to look up, put and remove.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use append-nil, append_assoc, map
+from std.Path use ap, subst, sym, ◌∙◌
+
+abbrev pub Key : Type 0
+Key = List ℕ
+
+-- As in a dictionary: by the first byte that differs, and a prefix comes first.
+abbrev pub less : Key → Key → Bool
+less _ [] = false
+less [] (_ ∷ _) = true
+less (a ∷ one) (b ∷ other) = cond (eqb a b) (less one other) (ltb a b)
+
+abbrev pub Above : {V : Type 0} → Key → List (Key × V) → Type 0
+Above _ [] = ⊤
+Above key (entry ∷ rest) = (less key entry.0 ≡ true) × Above key rest
+
+abbrev pub Sorted : {V : Type 0} → List (Key × V) → Type 0
+Sorted [] = ⊤
+Sorted (entry ∷ rest) = Above entry.0 rest × Sorted rest
+
+abbrev pub rank : {V : Type 0} → Key → List (Key × V) → ℕ
+rank _ [] = 0
+rank key (entry ∷ rest) = cond (less entry.0 key) (suc (rank key rest)) 0
+
+abbrev pub lookup : {V : Type 0} → Key → List (Key × V) → Option V
+lookup _ [] = None
+lookup key (entry ∷ rest) =
+    cond (less entry.0 key) (lookup key rest) (cond (less key entry.0) None (Some entry.1))
+
+abbrev pub put : {V : Type 0} → Key → V → List (Key × V) → List (Key × V)
+put key value [] = [ (key, value) ]
+put key value (entry ∷ rest) =
+    cond (less entry.0 key) (entry ∷ put key value rest)
+      (cond (less key entry.0) ((key, value) ∷ entry ∷ rest) ((key, value) ∷ rest))
+
+abbrev pub remove : {V : Type 0} → Key → List (Key × V) → List (Key × V)
+remove _ [] = []
+remove key (entry ∷ rest) =
+    cond (less entry.0 key) (entry ∷ remove key rest) (cond (less key entry.0) (entry ∷ rest) rest)
+
+-- This key's value is that of the entry at i.
+abbrev pub Has : {V : Type 0} → List (Key × V) → ℕ → Key → Type 0
+Has {V} entries i key =
+    (value : V) × (get_elem? entries i ≡ Some (key, value)) × (lookup key entries ≡ Some value)
+
+-- How many entries have this key or a smaller one.
+abbrev pub floor : {V : Type 0} → Key → List (Key × V) → ℕ
+floor _ [] = 0
+floor key (entry ∷ rest) = cond (less key entry.0) 0 (suc (floor key rest))
+
+abbrev pub StartsEmpty : {V : Type 0} → List (Key × V) → Type 0
+StartsEmpty [] = ⊥
+StartsEmpty (entry ∷ _) = entry.0 ≡ []
