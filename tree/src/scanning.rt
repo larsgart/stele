@@ -11,13 +11,15 @@ pub fn scan<P: Pages>(
     found: &mut Vec<(Vec<u8>, Vec<u8>)>,
     pages: &mut P,
 ) -> Result<(), P::Error>
-    ghost file: { specs.tree.File }
     ghost height: { ℕ }
-    requires same { P-Pages.file (P-Pages.kept pages.old) ≡ file }
-    requires sound { specs.tree.IsRoot file height root.now }
+    requires sound {
+        (file : _) → P-Pages.file (P-Pages.kept pages.old) ≡ file
+        → specs.tree.IsRoot file height root.now
+    }
     requires room { length found.old ≤ limit }
     ensures scans {
-        (done : _) → result ≡ Ok done
+        (file : _) → P-Pages.file (P-Pages.kept pages.old) ≡ file
+        → (done : _) → result ≡ Ok done
         → found.new ≡ specs.tree.scanned from.now limit found.old (specs.tree.root_entries file height root.now)
     }
     ensures fails { (error : _) → result ≡ Err error → P-Pages.may_fail error }
@@ -36,13 +38,15 @@ fn scan_child<P: Pages>(
     found: &mut Vec<(Vec<u8>, Vec<u8>)>,
     pages: &mut P,
 ) -> Result<(), P::Error>
-    ghost file: { specs.tree.File }
     ghost height: { ℕ }
-    requires same { P-Pages.file (P-Pages.kept pages.old) ≡ file }
-    requires sound { specs.tree.IsSound file height (specs.tree.node_of file child.now) }
+    requires sound {
+        (file : _) → P-Pages.file (P-Pages.kept pages.old) ≡ file
+        → specs.tree.IsSound file height (specs.tree.node_of file child.now)
+    }
     requires room { length found.old ≤ limit }
     ensures scans {
-        (done : _) → result ≡ Ok done
+        (file : _) → P-Pages.file (P-Pages.kept pages.old) ≡ file
+        → (done : _) → result ≡ Ok done
         → found.new ≡ specs.tree.scanned from.now limit found.old (specs.tree.inside file height child.now)
     }
     ensures fails { (error : _) → result ≡ Err error → P-Pages.may_fail error }
@@ -64,13 +68,15 @@ fn scan_under<P: Pages>(
     found: &mut Vec<(Vec<u8>, Vec<u8>)>,
     pages: &mut P,
 ) -> Result<(), P::Error>
-    ghost file: { specs.tree.File }
     ghost height: { ℕ }
-    requires same { P-Pages.file (P-Pages.kept pages.old) ≡ file }
-    requires sound { specs.tree.IsSound file height node.now }
+    requires sound {
+        (file : _) → P-Pages.file (P-Pages.kept pages.old) ≡ file
+        → specs.tree.IsSound file height node.now
+    }
     requires room { length found.old ≤ limit }
     ensures scans {
-        (done : _) → result ≡ Ok done
+        (file : _) → P-Pages.file (P-Pages.kept pages.old) ≡ file
+        → (done : _) → result ≡ Ok done
         → found.new ≡ specs.tree.scanned from.now limit found.old (specs.tree.entries_of file height node.now)
     }
     ensures fails { (error : _) → result ≡ Err error → P-Pages.may_fail error }
@@ -104,13 +110,15 @@ fn scan_branch<P: Pages>(
     found: &mut Vec<(Vec<u8>, Vec<u8>)>,
     pages: &mut P,
 ) -> Result<(), P::Error>
-    ghost file: { specs.tree.File }
     ghost height: { ℕ }
-    requires same { P-Pages.file (P-Pages.kept pages.old) ≡ file }
-    requires sound { specs.tree.AreKids file height children.now }
+    requires sound {
+        (file : _) → P-Pages.file (P-Pages.kept pages.old) ≡ file
+        → specs.tree.AreKids file height children.now
+    }
     requires room { length found.old ≤ limit }
     ensures scans {
-        (done : _) → result ≡ Ok done
+        (file : _) → P-Pages.file (P-Pages.kept pages.old) ≡ file
+        → (done : _) → result ≡ Ok done
         → found.new ≡ specs.tree.scanned from.now limit found.old (specs.tree.gather (specs.tree.inside file height) children.now)
     }
     ensures fails { (error : _) → result ≡ Err error → P-Pages.may_fail error }

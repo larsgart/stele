@@ -1,0 +1,13 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Proved: a whole transaction, from its first read to its commit.
+rattle_library(
+    name = "rename",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//commit",
+        "//engine",
+        "//tree",
+        "@rattle//library/std",
+    ],
+)

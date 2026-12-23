@@ -1,0 +1,49 @@
+//! A whole transaction, proved: it reads, deletes, puts and commits.
+//!
+//! It shows how proofs about a program are made from the store's contracts. Each call needs `Works`, and leaves it.
+#![targets("x86_64-linux")]
+
+use commit::Disk;
+use engine::{Error, Store};
+
+/// Moves an entry to another key, over what is there, and commits. Returns whether there was such an entry.
+pub fn rename<D: Disk>(store: &mut Store<D>, from: &[u8], to: &[u8]) -> Result<bool, Error<D::Error>>
+    requires works { specs.stores.Works D-Disk.state store.old }
+    // Nothing is waiting for a commit.
+    requires clean {
+        specs.stores.now_of D-Disk.state store.old ≡ specs.stores.committed_of D-Disk.state store.old
+    }
+    // Whatever moment a crash comes at, the file has the entries from before or those from after. Nothing between.
+    requires safe {
+        (after : _)
+        → specs.stores.Stores after (specs.stores.committed_of D-Disk.state store.old)
+          ⊎ specs.stores.Stores after
+              (specs.entries.renamed from.now to.now (specs.stores.committed_of D-Disk.state store.old))
+        → D-Disk.allows (D-Disk.claim store.old.nodes.disk) after
+    }
+    ensures works { specs.stores.Works D-Disk.state store.new }
+    ensures renames {
+        (done : _) → result ≡ Ok done
+        → specs.stores.Has D-Disk.state store.new
+            (specs.entries.renamed from.now to.now (specs.stores.committed_of D-Disk.state store.old))
+            (specs.entries.renamed from.now to.now (specs.stores.committed_of D-Disk.state store.old))
+    }
+    ensures fails {
+        (error : _) → result ≡ Err error → store.new.broken ≡ false
+        → specs.stores.Has D-Disk.state store.new
+            (specs.stores.committed_of D-Disk.state store.old)
+            (specs.stores.committed_of D-Disk.state store.old)
+    }
+{
+    let value = match store.get(from)? {
+        Some(value) => value,
+        None => return Ok(false),
+    };
+    store.delete(from)?;
+    if let Err(error) = store.put(to, &value) {
+        store.rollback();
+        return Err(error);
+    }
+    store.commit()?;
+    Ok(true)
+}

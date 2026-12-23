@@ -5,7 +5,7 @@ from Rattle.commit.specs.Layout use IsSettled, flag, spare
 from Rattle.core.specs.Numbers.Bits use little_endian
 from Rattle.engine.specs.Bytes use file_of
 from Rattle.engine.specs.Place use IsFair, Placed, avail
-from Rattle.engine.types use Placer, Tree, store-State as State
+from Rattle.engine.types use Placer, Tree, store-State as State, store-Store as Store
 from Rattle.tree.specs.Tree use count, Entries, File, IsRoot, root_entries, root_uses
 from Rattle.tree.types use Stored, nodes-Child as Child
 from Prim.Native.Nat use suc, zero
@@ -84,7 +84,7 @@ Holds d it committed now =
 
 abbrev pub undone : State → State
 undone it = record {
-  selector = it.selector; tree = it.tree; root = root_of it.tree; placer = it.placer; replaced = [];
+  selector = it.selector; tree = it.tree; tree_height = it.tree_height; root = root_of it.tree; height = it.tree_height; placer = it.placer; replaced = [];
   entries = it.tree.entries; changed = false;
 }
 
@@ -94,7 +94,7 @@ freed after replaced = record { free = after.free ++ replaced; pages = after.pag
 
 abbrev pub settled : State → Bool → Tree → State
 settled it selector tree = record {
-  selector = selector; tree = tree; root = root_of tree; placer = freed it.placer it.replaced; replaced = [];
+  selector = selector; tree = tree; tree_height = it.height; root = root_of tree; height = it.height; placer = freed it.placer it.replaced; replaced = [];
   entries = it.entries; changed = false;
 }
 
@@ -102,21 +102,37 @@ abbrev pub RootPlaced : File → ℕ → Option Child → ℕ → Placer → Pla
 RootPlaced _ _ None page before after = (page ≡ 0) × (after ≡ before)
 RootPlaced file height (Some child) page before after = Placed file height child (Stored page) before after
 
--- A store before a call: what a read of its file gives, how high its tree is now, and its entries.
-pub record World : Type 0 where
-  pub bytes : Bytes
-  pub height : ℕ
-  pub committed : Entries
-  pub now : Entries
+-- The entries that a store has now, and those of its last commit.
+abbrev pub now_in : Disk → State → Entries
+now_in d it = root_entries (file_of d.view) it.height it.root
 
-pub record IsIn (world : World) (d : Disk) (it : State) : Type 0 where
-  pub holds : Holds d it world.committed world.now
-  pub same : d.view ≡ world.bytes
-  pub level : holds.0.height ≡ world.height
+abbrev pub committed_in : Disk → State → Entries
+committed_in d it = root_entries (file_of d.view) it.tree_height (root_of it.tree)
 
--- After a commit that failed, nobody knows.
-abbrev pub Works : Bool → World → Disk → State → Type 0
-Works broken world d it = broken ≡ false → IsIn world d it
+pub record Is (d : Disk) (it : State) (committed now : Entries) : Type 0 where
+  pub holds : Holds d it committed now
+  pub level : holds.0.height ≡ it.height
+  pub base : holds.0.has.height ≡ it.tree_height
+
+-- The same of the store itself, as the contracts say it. `state` is its disk's.
+abbrev pub now_of : {D : Type 0} → (D → Disk) → Store D → Entries
+now_of state store = now_in (state store.nodes.disk) store.state
+
+abbrev pub committed_of : {D : Type 0} → (D → Disk) → Store D → Entries
+committed_of state store = committed_in (state store.nodes.disk) store.state
+
+-- The store is as it should be. Each call needs this, and keeps it. After a commit that failed, nobody knows.
+abbrev pub Works : {D : Type 0} → (D → Disk) → Store D → Type 0
+Works state store =
+    store.broken ≡ false
+    → Is (state store.nodes.disk) store.state (committed_of state store) (now_of state store)
+
+-- It can be used, and has these entries. A crash or a rollback gives the committed ones.
+pub record Has {D : Type 0} (state : D → Disk) (store : Store D) (old new : Entries) : Type 0 where
+  pub fine : store.broken ≡ false
+  pub works : Works state store
+  pub committed : committed_of state store ≡ old
+  pub now : now_of state store ≡ new
 
 -- ---- Opening a file
 

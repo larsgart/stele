@@ -10,8 +10,9 @@ from Rattle.engine.crate.proofs.Heights use pred
 from Rattle.engine.crate.proofs.Placing use count-append
 from Rattle.engine.specs.Bytes use file_of, inside-put, outside-put, read-put, read-same
 from Rattle.engine.specs.Place use avail
-from Rattle.engine.specs.Stores use Describes, HasTree, IsOpen, Stores, described, is_node, magic, mark, marked, past, root_of
-from Rattle.engine.types use Placer, Tree
+from Rattle.engine.specs.Stores use
+    Describes, HasTree, Is, IsOpen, Stores, described, is_node, magic, mark, marked, past, root_of
+from Rattle.engine.types use Placer, Tree, store-State as State
 from Rattle.tree.specs.Map use Key
 from Rattle.tree.specs.Tree use
     Children, Each, Entries, File, IsSound, count, hit, node_of, root_uses, total, under, uses
@@ -237,35 +238,60 @@ pub flag-back : (selector : Bool) → not (eqb (flag selector) 0) ≡ selector
 flag-back false = refl
 flag-back true = refl
 
+-- The state that opening makes, for these findings.
+abbrev pub fresh : Bool → Tree → ℕ → Option Child → List ℕ → List (ℕ × List ℕ) → List ℕ → State
+fresh selector tree height root free written replaced = record {
+  selector = selector; tree = tree; tree_height = height; root = root; height = height;
+  placer = record { free = free; pages = tree.pages; written = written }; replaced = replaced; entries = tree.entries;
+  changed = false;
+}
+
 pub opened :
     (d : Disk) (bytes : Bytes) (entries : Entries) (is : Stores bytes entries) (free : List ℕ) → d.works ≡ true
     → ((p : ℕ) → d.may p ≡ d.view p ∷ []) → d.view ≡ bytes
     → ((p : ℕ)
       → root_uses (file_of bytes) is.has.height (root_of is.tree) p + (count free p + past is.tree.pages p) ≡ is_node p)
-    → IsOpen d is.selector is.tree (root_of is.tree) (record { free = free; pages = is.tree.pages; written = [] }) []
-      is.tree.entries entries entries
+    → Is d (fresh is.selector is.tree is.has.height (root_of is.tree) free [] []) entries entries
 opened d bytes entries is free works settled same found =
     subst
       (λ view.
-        IsOpen (record { view = view; may = d.may; works = d.works }) is.selector is.tree (root_of is.tree)
-          (record { free = free; pages = is.tree.pages; written = [] }) [] is.tree.entries entries entries)
+        Is (record { view = view; may = d.may; works = d.works })
+          (fresh is.selector is.tree is.has.height (root_of is.tree) free [] []) entries entries)
       (sym same)
       (record {
-        settled = record {
-          works = works;
-          synced = λ p. settled p ∙ ap (λ it. it p ∷ []) same;
-          selects = is.selects;
-        };
-        describes = is.describes;
-        has = is.has;
-        unwritten = refl;
-        shared = found;
-        height = is.has.height;
-        sound = is.has.sound;
-        holds = is.has.holds;
-        counted = is.has.counted;
-        balance = λ _. omega;
+        holds = (record {
+            settled = record {
+              works = works;
+              synced = λ p. settled p ∙ ap (λ it. it p ∷ []) same;
+              selects = is.selects;
+            };
+            describes = is.describes;
+            has = is.has;
+            unwritten = refl;
+            shared = found;
+            height = is.has.height;
+            sound = is.has.sound;
+            holds = is.has.holds;
+            counted = is.has.counted;
+            balance = λ _. omega;
+          },
+          λ _. refl);
+        level = refl;
+        base = refl;
       })
+
+pub fresh-is :
+    {selector selector' : Bool} {tree tree' : Tree} {height height' : ℕ} {root : Option Child} (free : List ℕ)
+    {written : List (ℕ × List ℕ)} {replaced : List ℕ} → selector ≡ selector' → tree ≡ tree' → height ≡ height'
+    → root ≡ root_of tree → written ≡ [] → replaced ≡ []
+    → fresh selector tree height root free written replaced ≡ fresh selector' tree' height' (root_of tree') free [] []
+fresh-is {selector} {selector'} {tree} {tree'} {height} {height'} {root} free {written} {replaced} s t h r w p =
+    ap (fresh selector tree height root free written) p
+    ∙ ap (λ it. fresh selector tree height root free it []) w
+    ∙ ap (λ it. fresh selector tree height it free [] []) r
+    ∙ ap (λ it. fresh selector tree it (root_of tree) free [] []) h
+    ∙ ap (λ it. fresh selector it height' (root_of it) free [] []) t
+    ∙ ap (λ it. fresh it tree' height' (root_of tree') free [] []) s
 
 -- ---- An empty store
 

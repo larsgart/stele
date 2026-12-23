@@ -55,23 +55,22 @@ pub fn commit<D: Disk>(
     pages: &[(usize, Vec<u8>)],
     description: &[u8],
 ) -> Result<bool, D::Error>
-    ghost before: { specs.disk.Bytes }
-    requires starts { (D-Disk.state disk.old).view ≡ before }
     requires settled { specs.layout.IsSettled selector (D-Disk.state disk.old) }
     requires fit { specs.layout.AreFit pages.now }
     requires size { length description.now ≡ 4096 }
     requires safe {
-        (after : _) → specs.layout.OldOrNew selector pages.now description.now before after
+        (after : _) → specs.layout.OldOrNew selector pages.now description.now (D-Disk.state disk.old).view after
         → D-Disk.allows (D-Disk.claim disk.old) after
     }
     ensures done {
         (now : _) → result ≡ Ok now
         → specs.layout.IsSettled now (D-Disk.state disk.new)
-          × ((D-Disk.state disk.new).view ≡ specs.layout.after_commit selector pages.now description.now before)
+          × ((D-Disk.state disk.new).view
+            ≡ specs.layout.after_commit selector pages.now description.now (D-Disk.state disk.old).view)
     }
     ensures always {
         (after : _) → specs.disk.Leaves (D-Disk.state disk.new) after
-        → specs.layout.OldOrNew selector pages.now description.now before after
+        → specs.layout.OldOrNew selector pages.now description.now (D-Disk.state disk.old).view after
     }
     ensures same { D-Disk.claim disk.new ≡ D-Disk.claim disk.old }
 {

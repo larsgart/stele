@@ -31,8 +31,11 @@ pub struct State {
     pub selector: bool,
     /// The committed tree.
     pub tree: Tree,
+    /// How many branches are above each of its leaves.
+    pub tree_height: u64,
     /// The tree now, unless it is empty.
     pub root: Option<Child>,
+    pub height: u64,
     pub placer: Placer,
     /// Pages of the committed tree that the new one doesn't use. A crash may still need them.
     pub replaced: Vec<u64>,
@@ -80,17 +83,19 @@ impl<D: Disk> Store<D> {
 
     /// How many entries it has now.
     pub fn len(&self) -> u64
-        ghost world: { specs.stores.World }
-        requires { specs.stores.Works self.now.broken world (D-Disk.state self.now.nodes.disk) self.now.state }
-        ensures { self.now.broken ≡ false → result ≡ length world.now }
+        requires { specs.stores.Works D-Disk.state self.now }
+        ensures { self.now.broken ≡ false → result ≡ length (specs.stores.now_of D-Disk.state self.now) }
     {
         self.state.entries
     }
 
     pub fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>, Error<D::Error>>
-        ghost world: { specs.stores.World }
-        requires { specs.stores.Works self.old.broken world (D-Disk.state self.old.nodes.disk) self.old.state }
-        ensures finds { (value : _) → result ≡ Ok value → value ≡ specs.map.lookup key.now world.now }
+        requires { specs.stores.Works D-Disk.state self.old }
+        ensures works { specs.stores.Works D-Disk.state self.new }
+        ensures finds {
+            (value : _) → result ≡ Ok value
+            → value ≡ specs.map.lookup key.now (specs.stores.now_of D-Disk.state self.old)
+        }
         ensures whole { (value : _) → result ≡ Ok value → self.old.broken ≡ false }
         ensures keeps {
             (D-Disk.state self.new.nodes.disk ≡ D-Disk.state self.old.nodes.disk)
@@ -106,9 +111,12 @@ impl<D: Disk> Store<D> {
 
     /// The first entries from this key on, in order, and at most `limit` of them.
     pub fn scan(&mut self, from: &[u8], limit: usize) -> Result<Vec<(Vec<u8>, Vec<u8>)>, Error<D::Error>>
-        ghost world: { specs.stores.World }
-        requires { specs.stores.Works self.old.broken world (D-Disk.state self.old.nodes.disk) self.old.state }
-        ensures finds { (found : _) → result ≡ Ok found → found ≡ take limit (specs.map.since from.now world.now) }
+        requires { specs.stores.Works D-Disk.state self.old }
+        ensures works { specs.stores.Works D-Disk.state self.new }
+        ensures finds {
+            (found : _) → result ≡ Ok found
+            → found ≡ take limit (specs.map.since from.now (specs.stores.now_of D-Disk.state self.old))
+        }
         ensures keeps {
             (D-Disk.state self.new.nodes.disk ≡ D-Disk.state self.old.nodes.disk)
             × (self.new.state ≡ self.old.state) × (self.new.broken ≡ self.old.broken)
@@ -126,18 +134,19 @@ impl<D: Disk> Store<D> {
     // ---- Changing. If one of these fails, the whole transaction is undone, unless the entry was too large.
 
     pub fn put(&mut self, key: &[u8], value: &[u8]) -> Result<(), Error<D::Error>>
-        ghost world: { specs.stores.World }
-        requires { specs.stores.Works self.old.broken world (D-Disk.state self.old.nodes.disk) self.old.state }
+        requires { specs.stores.Works D-Disk.state self.old }
+        ensures works { specs.stores.Works D-Disk.state self.new }
         ensures puts {
             (done : _) → result ≡ Ok done
-            → (self.new.broken ≡ false)
-              × specs.stores.Holds (D-Disk.state self.new.nodes.disk) self.new.state world.committed
-                  (specs.map.put key.now value.now world.now)
+            → specs.stores.Has D-Disk.state self.new (specs.stores.committed_of D-Disk.state self.old)
+                  (specs.map.put key.now value.now (specs.stores.now_of D-Disk.state self.old))
         }
         ensures fails {
             (error : _) → result ≡ Err error → self.new.broken ≡ false
-            → specs.stores.Holds (D-Disk.state self.new.nodes.disk) self.new.state world.committed world.now
-              ⊎ specs.stores.Holds (D-Disk.state self.new.nodes.disk) self.new.state world.committed world.committed
+            → specs.stores.Has D-Disk.state self.new (specs.stores.committed_of D-Disk.state self.old)
+                  (specs.stores.now_of D-Disk.state self.old)
+              ⊎ specs.stores.Has D-Disk.state self.new (specs.stores.committed_of D-Disk.state self.old)
+                  (specs.stores.committed_of D-Disk.state self.old)
         }
         ensures keeps { D-Disk.state self.new.nodes.disk ≡ D-Disk.state self.old.nodes.disk }
         ensures same { D-Disk.claim self.new.nodes.disk ≡ D-Disk.claim self.old.nodes.disk }
@@ -148,13 +157,21 @@ impl<D: Disk> Store<D> {
         if key.len() > MAX_KEY || value.len() > MAX_VALUE {
             return Err(Error::TooLarge);
         }
-        if self.state.entries == u64::MAX {
+        if self.state.entries == u64::MAX || self.state.height == u64::MAX {
             return Err(Error::Full);
         }
         self.state.changed = true;
-        match nodes::put_root(self.state.root.take(), key, value, &mut self.nodes, &mut self.state.replaced) {
-            Ok((root, is_new)) => {
+        match nodes::put_root(
+            self.state.root.take(),
+            self.state.height,
+            key,
+            value,
+            &mut self.nodes,
+            &mut self.state.replaced,
+        ) {
+            Ok((root, is_new, height)) => {
                 self.state.root = Some(root);
+                self.state.height = height;
                 if is_new {
                     self.state.entries += 1;
                 }
@@ -169,19 +186,23 @@ impl<D: Disk> Store<D> {
 
     /// Returns whether the key was there.
     pub fn delete(&mut self, key: &[u8]) -> Result<bool, Error<D::Error>>
-        ghost world: { specs.stores.World }
-        requires { specs.stores.Works self.old.broken world (D-Disk.state self.old.nodes.disk) self.old.state }
+        requires { specs.stores.Works D-Disk.state self.old }
+        ensures works { specs.stores.Works D-Disk.state self.new }
         ensures removes {
             (done : _) → result ≡ Ok done
-            → (self.new.broken ≡ false)
-              × specs.stores.Holds (D-Disk.state self.new.nodes.disk) self.new.state world.committed
-                  (specs.map.remove key.now world.now)
+            → specs.stores.Has D-Disk.state self.new (specs.stores.committed_of D-Disk.state self.old)
+                  (specs.map.remove key.now (specs.stores.now_of D-Disk.state self.old))
         }
-        ensures tells { (done : _) → result ≡ Ok done → specs.tree.CountsDown done key.now world.now }
+        ensures tells {
+            (done : _) → result ≡ Ok done
+            → specs.tree.CountsDown done key.now (specs.stores.now_of D-Disk.state self.old)
+        }
         ensures fails {
             (error : _) → result ≡ Err error → self.new.broken ≡ false
-            → specs.stores.Holds (D-Disk.state self.new.nodes.disk) self.new.state world.committed world.now
-              ⊎ specs.stores.Holds (D-Disk.state self.new.nodes.disk) self.new.state world.committed world.committed
+            → specs.stores.Has D-Disk.state self.new (specs.stores.committed_of D-Disk.state self.old)
+                  (specs.stores.now_of D-Disk.state self.old)
+              ⊎ specs.stores.Has D-Disk.state self.new (specs.stores.committed_of D-Disk.state self.old)
+                  (specs.stores.committed_of D-Disk.state self.old)
         }
         ensures keeps { D-Disk.state self.new.nodes.disk ≡ D-Disk.state self.old.nodes.disk }
         ensures same { D-Disk.claim self.new.nodes.disk ≡ D-Disk.claim self.old.nodes.disk }
@@ -194,9 +215,16 @@ impl<D: Disk> Store<D> {
             return Ok(false);
         }
         self.state.changed = true;
-        match removing::remove_root(self.state.root.take(), key, &mut self.nodes, &mut self.state.replaced) {
-            Ok((root, was_there)) => {
+        match removing::remove_root(
+            self.state.root.take(),
+            self.state.height,
+            key,
+            &mut self.nodes,
+            &mut self.state.replaced,
+        ) {
+            Ok((root, was_there, height)) => {
                 self.state.root = root;
+                self.state.height = height;
                 if was_there {
                     self.state.entries -= 1;
                 }
@@ -211,11 +239,12 @@ impl<D: Disk> Store<D> {
 
     /// Undoes what was changed since the last commit.
     pub fn rollback(&mut self)
-        ghost world: { specs.stores.World }
-        requires { specs.stores.Works self.old.broken world (D-Disk.state self.old.nodes.disk) self.old.state }
+        requires { specs.stores.Works D-Disk.state self.old }
+        ensures works { specs.stores.Works D-Disk.state self.new }
         ensures undoes {
             self.old.broken ≡ false
-            → specs.stores.Holds (D-Disk.state self.new.nodes.disk) self.new.state world.committed world.committed
+            → specs.stores.Has D-Disk.state self.new (specs.stores.committed_of D-Disk.state self.old)
+                  (specs.stores.committed_of D-Disk.state self.old)
         }
         ensures keeps { (self.new.nodes ≡ self.old.nodes) × (self.new.broken ≡ self.old.broken) }
     {
@@ -224,24 +253,27 @@ impl<D: Disk> Store<D> {
 
     /// Makes the changes durable. After an error, or a crash at any moment, opening the file gives all of them or none.
     pub fn commit(&mut self) -> Result<(), Error<D::Error>>
-        ghost world: { specs.stores.World }
-        requires works { specs.stores.Works self.old.broken world (D-Disk.state self.old.nodes.disk) self.old.state }
+        requires works { specs.stores.Works D-Disk.state self.old }
         // The disk's `allows` binds every write before it is made, so this also holds for a commit that is killed.
         requires safe {
-            (after : _) → specs.stores.Stores after world.committed ⊎ specs.stores.Stores after world.now
+            (after : _)
+            → specs.stores.Stores after (specs.stores.committed_of D-Disk.state self.old)
+              ⊎ specs.stores.Stores after (specs.stores.now_of D-Disk.state self.old)
             → D-Disk.allows (D-Disk.claim self.old.nodes.disk) after
         }
+        ensures works { specs.stores.Works D-Disk.state self.new }
         ensures done {
             (it : _) → result ≡ Ok it
-            → (self.new.broken ≡ false)
-              × specs.stores.Holds (D-Disk.state self.new.nodes.disk) self.new.state world.now world.now
+            → specs.stores.Has D-Disk.state self.new (specs.stores.now_of D-Disk.state self.old)
+                  (specs.stores.now_of D-Disk.state self.old)
         }
         // Nothing can be read or changed until the file is opened again.
         ensures stops { (error : _) → result ≡ Err error → self.new.broken ≡ true }
         ensures same { D-Disk.claim self.new.nodes.disk ≡ D-Disk.claim self.old.nodes.disk }
         ensures always {
             self.old.broken ≡ false → (after : _) → specs.disk.Leaves (D-Disk.state self.new.nodes.disk) after
-            → specs.stores.Stores after world.committed ⊎ specs.stores.Stores after world.now
+            → specs.stores.Stores after (specs.stores.committed_of D-Disk.state self.old)
+              ⊎ specs.stores.Stores after (specs.stores.now_of D-Disk.state self.old)
         }
     {
         if self.broken {
@@ -272,6 +304,7 @@ fn undo(state: &mut State)
     ensures { state.new ≡ specs.stores.undone state.old }
 {
     state.root = child_of(&state.tree);
+    state.height = state.tree_height;
     state.replaced.clear();
     state.entries = state.tree.entries;
     state.changed = false;
@@ -284,6 +317,7 @@ fn settle(state: &mut State, selector: bool, tree: Tree)
     state.selector = selector;
     state.root = child_of(&tree);
     state.tree = tree;
+    state.tree_height = state.height;
     state.placer.written.clear();
     state.placer.free.append(&mut state.replaced);
     state.changed = false;
@@ -291,11 +325,12 @@ fn settle(state: &mut State, selector: bool, tree: Tree)
 
 /// Returns the root's page, or 0 if there is none.
 fn lay_out_root(root: Option<Child>, placer: &mut Placer) -> Option<u64>
-    ghost file: { specs.tree.File }
-    ghost height: { ℕ }
-    requires sound { specs.tree.IsRoot file height root }
+    requires sound { (file : specs.tree.File) × (height : ℕ) × specs.tree.IsRoot file height root }
     requires fair { specs.place.IsFair placer.old }
-    ensures { (page : _) → result ≡ Some page → specs.stores.RootPlaced file height root page placer.old placer.new }
+    ensures {
+        (file : _) (height : ℕ) → specs.tree.IsRoot file height root
+        → (page : _) → result ≡ Some page → specs.stores.RootPlaced file height root page placer.old placer.new
+    }
 {
     let Some(child) = root else {
         return Some(0);

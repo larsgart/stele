@@ -68,25 +68,25 @@ nodes-get_child _ ghosts = record {
 abbrev pub nodes-get {𝓁} : (generics : _) → (ghosts : _) → nodes-get-given {𝓁} generics ghosts
 nodes-get _ ghosts = record { get_child-ghosts = record { height = ghosts.height } }
 
-abbrev pub nodes-put_root {𝓁} : (generics : _) → (ghosts : _) → nodes-put_root-given {𝓁} generics ghosts
-nodes-put_root _ ghosts = record {
-  put_under-halves-ghosts = λ _. record { file = ghosts.file; height = ghosts.height };
+abbrev pub nodes-put_root {𝓁} : (generics : _) → nodes-put_root-given {𝓁} generics
+nodes-put_root _ = record {
+  put_under-halves-ghosts = λ args. record { height = args.height };
 }
 
 abbrev pub nodes-put_under {𝓁} : (generics : _) → (ghosts : _) → nodes-put_under-given {𝓁} generics ghosts
 nodes-put_under _ ghosts = record {
-  put_branch-ghosts = λ _. record { file = ghosts.file; height = pred ghosts.height };
+  put_branch-ghosts = λ _. record { height = pred ghosts.height };
 }
 
 abbrev pub nodes-put_branch {𝓁} : (generics : _) → (ghosts : _) → nodes-put_branch-given {𝓁} generics ghosts
 nodes-put_branch _ ghosts = record {
-  put_child-is_new-ghosts = λ _. record { file = ghosts.file; height = ghosts.height };
-  split_branch-ghosts = λ _. record { file = ghosts.file; height = ghosts.height };
+  put_child-is_new-ghosts = λ _. record { height = ghosts.height };
+  split_branch-ghosts = λ _. record { height = ghosts.height };
 }
 
 abbrev pub nodes-put_child {𝓁} : (generics : _) → (ghosts : _) → nodes-put_child-given {𝓁} generics ghosts
 nodes-put_child _ ghosts = record {
-  put_under-halves-ghosts = record { file = ghosts.file; height = ghosts.height };
+  put_under-halves-ghosts = record { height = ghosts.height };
 }
 
 abbrev pub nodes-entry_sizes {𝓁} : nodes-entry_sizes-given {𝓁, _}
@@ -104,17 +104,17 @@ nodes-child_sizes = record {
 }
 
 abbrev pub scanning-scan {𝓁} : (generics : _) → (ghosts : _) → scanning-scan-given {𝓁} generics ghosts
-scanning-scan _ ghosts = record { scan_child-ghosts = λ _. record { file = ghosts.file; height = ghosts.height } }
+scanning-scan _ ghosts = record { scan_child-ghosts = λ _. record { height = ghosts.height } }
 
 abbrev pub scanning-scan_child {𝓁} : (generics : _) → (ghosts : _) → scanning-scan_child-given {𝓁} generics ghosts
 scanning-scan_child _ ghosts = record {
-  scan_under-ghosts = λ _. record { file = ghosts.file; height = ghosts.height };
-  scan_under-in-Loaded-ghosts = λ _. record { file = ghosts.file; height = ghosts.height };
+  scan_under-ghosts = λ _. record { height = ghosts.height };
+  scan_under-in-Loaded-ghosts = λ _. record { height = ghosts.height };
 }
 
 abbrev pub scanning-scan_under {𝓁} : (generics : _) → (ghosts : _) → scanning-scan_under-given {𝓁} generics ghosts
 scanning-scan_under _ ghosts = record {
-  scan_branch-ghosts = λ _. record { file = ghosts.file; height = pred ghosts.height };
+  scan_branch-ghosts = λ _. record { height = pred ghosts.height };
 }
 
 abbrev pub scanning-scan_leaf {𝓁} : scanning-scan_leaf-given {𝓁, _}
@@ -127,50 +127,50 @@ scanning-scan_leaf = record {
 
 abbrev pub scanning-scan_branch {𝓁} : (generics : _) → (ghosts : _) → scanning-scan_branch-given {𝓁, _} generics ghosts
 scanning-scan_branch generics ghosts = record {
-  scan_child-ghosts = λ _. record { file = ghosts.file; height = ghosts.height };
+  scan_child-ghosts = λ _. record { height = ghosts.height };
   loop-at = λ now.
     (length now.found.old ≤ now.limit)
     × (scanned now.from.now now.limit now.found.old
-        (gather (inside ghosts.file ghosts.height) (drop now.at now.children.now))
-      ≡ scanned now.from.now now.limit now.args.found.old (gather (inside ghosts.file ghosts.height) now.children.now))
+        (gather (inside (generics.P-Pages.file (generics.P-Pages.kept now.args.pages.old)) ghosts.height) (drop now.at now.children.now))
+      ≡ scanned now.from.now now.limit now.args.found.old (gather (inside (generics.P-Pages.file (generics.P-Pages.kept now.args.pages.old)) ghosts.height) now.children.now))
     × (generics.P-Pages.kept now.pages.old ≡ generics.P-Pages.kept now.args.pages.old);
 }
 
-abbrev pub removing-remove_root {𝓁} : (generics : _) → (ghosts : _) → removing-remove_root-given {𝓁} generics ghosts
-removing-remove_root _ ghosts = record {
-  remove_under-left-ghosts = λ _. record { file = ghosts.file; height = ghosts.height };
+abbrev pub removing-remove_root {𝓁} : (generics : _) → removing-remove_root-given {𝓁} generics
+removing-remove_root _ = record {
+  remove_under-left-ghosts = λ args. record { height = args.height };
 }
 
 abbrev pub removing-remove_under {𝓁} : (generics : _) → (ghosts : _) → removing-remove_under-given {𝓁} generics ghosts
 removing-remove_under _ ghosts = record {
-  remove_branch-ghosts = λ _. record { file = ghosts.file; height = pred ghosts.height };
+  remove_branch-ghosts = λ _. record { height = pred ghosts.height };
 }
 
 abbrev pub removing-remove_branch {𝓁} : (generics : _) → (ghosts : _) → removing-remove_branch-given {𝓁} generics ghosts
 removing-remove_branch _ ghosts = record {
-  remove_child-was_there-ghosts = λ _. record { file = ghosts.file; height = ghosts.height };
+  remove_child-was_there-ghosts = λ _. record { height = ghosts.height };
 }
 
 abbrev pub removing-remove_child {𝓁} : (generics : _) → (ghosts : _) → removing-remove_child-given {𝓁} generics ghosts
 removing-remove_child _ ghosts = record {
-  remove_under-left-ghosts = record { file = ghosts.file; height = ghosts.height };
-  put_back-ghosts = record { file = ghosts.file; height = ghosts.height };
+  remove_under-left-ghosts = record { height = ghosts.height };
+  put_back-ghosts = record { height = ghosts.height };
 }
 
 abbrev pub removing-put_back {𝓁} : (generics : _) → (ghosts : _) → removing-put_back-given {𝓁} generics ghosts
 removing-put_back _ ghosts = record {
-  join-ghosts = λ _. record { file = ghosts.file; height = ghosts.height };
-  join-then-at-gt0-ghosts = λ _. record { file = ghosts.file; height = ghosts.height };
+  join-ghosts = λ _. record { height = ghosts.height };
+  join-then-at-gt0-ghosts = λ _. record { height = ghosts.height };
 }
 
 abbrev pub removing-join {𝓁} : (generics : _) → (ghosts : _) → removing-join-given {𝓁} generics ghosts
 removing-join _ ghosts = record {
-  size_of-ghosts = λ _. record { file = ghosts.file; height = ghosts.height };
-  size_of-2-ghosts = λ _. record { file = ghosts.file; height = ghosts.height };
-  join_two-ghosts = λ _. record { file = ghosts.file; height = ghosts.height };
+  size_of-ghosts = λ _. record { height = ghosts.height };
+  size_of-2-ghosts = λ _. record { height = ghosts.height };
+  join_two-ghosts = λ _. record { height = ghosts.height };
 }
 
 abbrev pub removing-join_two {𝓁} : (generics : _) → (ghosts : _) → removing-join_two-given {𝓁} generics ghosts
 removing-join_two _ ghosts = record {
-  merge-ghosts = λ _. record { file = ghosts.file; height = ghosts.height };
+  merge-ghosts = λ _. record { height = ghosts.height };
 }

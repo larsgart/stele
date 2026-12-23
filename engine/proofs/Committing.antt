@@ -193,8 +193,9 @@ after-like selector pages description before x y fit is same =
     like [] _ _ = tt
     like (page ∷ rest) files (one, more) = (files page.0 ∙ one, like rest files more)
 
-pub record IsNew (file : File) (tree : Tree) (now : Entries) (placer : Placer) : Type 0 where
+pub record IsNew (file : File) (height : ℕ) (tree : Tree) (now : Entries) (placer : Placer) : Type 0 where
   pub has : HasTree file tree now
+  pub level : has.height ≡ height
   pub shared : (p : ℕ) → root_uses file has.height (root_of tree) p + avail placer p ≡ is_node p
 
 pub finds-new :
@@ -202,7 +203,7 @@ pub finds-new :
     (entries : ℕ) (old now : Entries) (store : IsOpen d selector tree root placer replaced entries old now)
     → NewRoot (file_of d.view) store.height root (root_of next) placer placed
     → next.pages ≡ placed.pages → next.entries ≡ entries → (description : List ℕ) (after : Bytes)
-    → After selector placed.written description d.view after → IsNew (file_of after) next now (freed placed replaced)
+    → After selector placed.written description d.view after → IsNew (file_of after) store.height next now (freed placed replaced)
 finds-new d selector tree next root placer placed replaced entries old now store new pages-are entries-are description after
     is =
     let file = file_of d.view in
@@ -232,14 +233,15 @@ finds-new d selector tree next root placer placed replaced entries old now store
           let level : past next.pages ≡ past placed.pages = ap past pages-are in
           omega only (sum, level);
       };
+      level = refl;
       shared = all;
     }
 
 pub new-stores :
-    (selector : Bool) (next : Tree) (now : Entries) (placer : Placer) (pages : List (ℕ × List ℕ)) (description : List ℕ)
+    (selector : Bool) (height : ℕ) (next : Tree) (now : Entries) (placer : Placer) (pages : List (ℕ × List ℕ)) (description : List ℕ)
     (before after : Bytes) → Describes description next → After selector pages description before after
-    → IsNew (file_of after) next now placer → Stores after now
-new-stores selector next now placer pages description before after describes is new = record {
+    → IsNew (file_of after) height next now placer → Stores after now
+new-stores selector _ next now placer pages description before after describes is new = record {
   selector = not selector;
   selects = is.selects;
   tree = next;
@@ -252,12 +254,13 @@ new-stores selector next now placer pages description before after describes is 
     twice false = refl
     twice true = refl
 
-pub new-open :
-    (d : Disk) (selector : Bool) (tree : Tree) (placer : Placer) (entries : ℕ) (now : Entries) → IsSettled selector d
-    → Describes (read (spare (not selector)) 4096 d.view) tree → IsNew (file_of d.view) tree now placer
+abbrev pub new-open :
+    (d : Disk) (selector : Bool) (height : ℕ) (tree : Tree) (placer : Placer) (entries : ℕ) (now : Entries)
+    → IsSettled selector d
+    → Describes (read (spare (not selector)) 4096 d.view) tree → IsNew (file_of d.view) height tree now placer
     → placer.written ≡ [] → tree.entries ≡ entries
     → IsOpen d selector tree (root_of tree) placer [] entries now now
-new-open d selector tree placer entries now settled describes new unwritten counted = record {
+new-open d selector _ tree placer entries now settled describes new unwritten counted = record {
   settled = settled;
   describes = describes;
   has = new.has;
@@ -289,7 +292,7 @@ finds-either d selector tree next root placer placed replaced entries old now st
         let is = after-like selector placed.written description d.view
           (after_commit selector placed.written description d.view) after fit
           (committed selector placed.written description d.view fit ready.once full) same in
-        inr (new-stores selector next now (freed placed replaced) placed.written description d.view after describes is
+        inr (new-stores selector store.height next now (freed placed replaced) placed.written description d.view after describes is
           (finds-new d selector tree next root placer placed replaced entries old now store new pages-are entries-are
             description after is))
     ]

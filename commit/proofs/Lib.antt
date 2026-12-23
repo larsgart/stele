@@ -29,54 +29,54 @@ flag-is s _ (inr (is, at)) = at ∙ sym (ap (λ it. flag (not it)) is)
 -- ---- The pages
 
 pub commit-write-requires-clause-safe {𝓁} : commit-write-requires-clause-safe-goal {𝓁}
-commit-write-requires-clause-safe generics ghosts known after leaves =
+commit-write-requires-clause-safe generics known after leaves =
     let d = generics.D-Disk.state known.loop-page.disk in
     let page = known.in-Some.field-0.now in
     let bytes-is : known.deref.result.now ≡ page.1 = grind only (known.deref.ensures.value) in
-    let is : IsHalfway known.args.pages.now ghosts.before (page ∷ known.borrow-next.new) d =
-      subst (λ it. IsHalfway known.args.pages.now ghosts.before it d)
+    let is : IsHalfway known.args.pages.now (generics.D-Disk.state known.args.disk.old).view (page ∷ known.borrow-next.new) d =
+      subst (λ it. IsHalfway known.args.pages.now (generics.D-Disk.state known.args.disk.old).view it d)
         (grind only (known.next.ensures.value, known.in-Some.is)) known.loop-page.invariant.0 in
     subst (λ it. generics.D-Disk.allows it after) (sym known.loop-page.invariant.1)
       (known.requires.safe after
-        (page-safe known.args.selector known.args.pages.now known.args.description.now ghosts.before page
+        (page-safe known.args.selector known.args.pages.now known.args.description.now (generics.D-Disk.state known.args.disk.old).view page
           known.borrow-next.new d is after
           (subst (λ it. Leaves (wrote (page.0 * 4096) it d) after) bytes-is leaves)))
 
 pub commit-returns-in_err-write-clause-always {𝓁} : commit-returns-in_err-write-clause-always-goal {𝓁}
-commit-returns-in_err-write-clause-always generics ghosts known after leaves =
+commit-returns-in_err-write-clause-always generics known after leaves =
     let state = generics.D-Disk.state in
     let d = state known.loop-page.disk in
     let page = known.in-Some.field-0.now in
     let bytes-is : known.deref.result.now ≡ page.1 = grind only (known.deref.ensures.value) in
-    let is : IsHalfway known.args.pages.now ghosts.before (page ∷ known.borrow-next.new) d =
-      subst (λ it. IsHalfway known.args.pages.now ghosts.before it d)
+    let is : IsHalfway known.args.pages.now (generics.D-Disk.state known.args.disk.old).view (page ∷ known.borrow-next.new) d =
+      subst (λ it. IsHalfway known.args.pages.now (generics.D-Disk.state known.args.disk.old).view it d)
         (grind only (known.next.ensures.value, known.in-Some.is)) known.loop-page.invariant.0 in
     let end-is = ap state known.end-disk ∙ known.write.ensures.fails known.in_err-write.field-0 known.in_err-write.is in
-    page-safe known.args.selector known.args.pages.now known.args.description.now ghosts.before page
+    page-safe known.args.selector known.args.pages.now known.args.description.now (generics.D-Disk.state known.args.disk.old).view page
       known.borrow-next.new d is after
       (subst (λ it. Leaves (wrote (page.0 * 4096) it d) after) bytes-is
         (subst (λ it. Leaves it after) end-is leaves))
 
 pub commit-loop-page-preserved {𝓁} : commit-loop-page-preserved-goal {𝓁}
-commit-loop-page-preserved generics ghosts known =
+commit-loop-page-preserved generics known =
     let state = generics.D-Disk.state in
     let d = state known.loop-page.disk in
     let page = known.in-Some.field-0.now in
     let bytes-is : known.deref.result.now ≡ page.1 = grind only (known.deref.ensures.value) in
-    let is : IsHalfway known.args.pages.now ghosts.before (page ∷ known.borrow-next.new) d =
-      subst (λ it. IsHalfway known.args.pages.now ghosts.before it d)
+    let is : IsHalfway known.args.pages.now (generics.D-Disk.state known.args.disk.old).view (page ∷ known.borrow-next.new) d =
+      subst (λ it. IsHalfway known.args.pages.now (generics.D-Disk.state known.args.disk.old).view it d)
         (grind only (known.next.ensures.value, known.in-Some.is)) known.loop-page.invariant.0 in
     let next-is : state known.borrow-write.new ≡ wrote (page.0 * 4096) page.1 d =
       known.write.ensures.done known.in_ok-write.field-0 known.in_ok-write.is
       ∙ ap (λ it. wrote (page.0 * 4096) it d) bytes-is in
-    (subst (IsHalfway known.args.pages.now ghosts.before known.borrow-next.new) (sym next-is)
-        (halfway-next known.args.pages.now ghosts.before page known.borrow-next.new d is),
+    (subst (IsHalfway known.args.pages.now (generics.D-Disk.state known.args.disk.old).view known.borrow-next.new) (sym next-is)
+        (halfway-next known.args.pages.now (generics.D-Disk.state known.args.disk.old).view page known.borrow-next.new d is),
       known.write.ensures.same ∙ known.loop-page.invariant.1)
 
 -- ---- The description
 
 pub commit-settle-requires-clause-safe {𝓁} : commit-settle-requires-clause-safe-goal {𝓁}
-commit-settle-requires-clause-safe generics ghosts known after leaves =
+commit-settle-requires-clause-safe generics known after leaves =
     let d = generics.D-Disk.state known.loop-page.disk in
     let s = known.args.selector in
     let description = known.args.description.now in
@@ -85,16 +85,16 @@ commit-settle-requires-clause-safe generics ghosts known after leaves =
         | inl way ↦ inl (way.if-selector.is, way.value-is)
         | inr way ↦ inr (way.if-selector.is, way.value-is)
       ]) in
-    let over : IsHalfway known.args.pages.now ghosts.before [] d =
-      subst (λ it. IsHalfway known.args.pages.now ghosts.before it d)
+    let over : IsHalfway known.args.pages.now (generics.D-Disk.state known.args.disk.old).view [] d =
+      subst (λ it. IsHalfway known.args.pages.now (generics.D-Disk.state known.args.disk.old).view it d)
         (grind only (known.next.ensures.value, known.in-None.is)) known.loop-page.invariant.0 in
     subst (λ it. generics.D-Disk.allows it after) (sym known.loop-page.invariant.1)
       (known.requires.safe after
-        (spare-safe s known.args.pages.now description ghosts.before d known.requires.size over after
+        (spare-safe s known.args.pages.now description (generics.D-Disk.state known.args.disk.old).view d known.requires.size over after
           (subst (λ it. Leaves (wrote it description d) after) at leaves)))
 
 pub commit-returns-in_err-settle-clause-always {𝓁} : commit-returns-in_err-settle-clause-always-goal {𝓁}
-commit-returns-in_err-settle-clause-always generics ghosts known after leaves =
+commit-returns-in_err-settle-clause-always generics known after leaves =
     let state = generics.D-Disk.state in
     let d = state known.loop-page.disk in
     let s = known.args.selector in
@@ -104,10 +104,10 @@ commit-returns-in_err-settle-clause-always generics ghosts known after leaves =
         | inl way ↦ inl (way.if-selector.is, way.value-is)
         | inr way ↦ inr (way.if-selector.is, way.value-is)
       ]) in
-    let over : IsHalfway known.args.pages.now ghosts.before [] d =
-      subst (λ it. IsHalfway known.args.pages.now ghosts.before it d)
+    let over : IsHalfway known.args.pages.now (generics.D-Disk.state known.args.disk.old).view [] d =
+      subst (λ it. IsHalfway known.args.pages.now (generics.D-Disk.state known.args.disk.old).view it d)
         (grind only (known.next.ensures.value, known.in-None.is)) known.loop-page.invariant.0 in
-    spare-safe s known.args.pages.now description ghosts.before d known.requires.size over after
+    spare-safe s known.args.pages.now description (generics.D-Disk.state known.args.disk.old).view d known.requires.size over after
       (subst (λ it. Leaves (wrote it description d) after) at
         (known.settle.ensures.always after
           (subst (λ it. Leaves it after) (ap state known.end-disk) leaves)))
@@ -115,7 +115,7 @@ commit-returns-in_err-settle-clause-always generics ghosts known after leaves =
 -- ---- The switch
 
 pub commit-settle-2-requires-clause-safe {𝓁} : commit-settle-2-requires-clause-safe-goal {𝓁}
-commit-settle-2-requires-clause-safe generics ghosts known after leaves =
+commit-settle-2-requires-clause-safe generics known after leaves =
     let state = generics.D-Disk.state in
     let d = state known.loop-page.disk in
     let s = known.args.selector in
@@ -125,8 +125,8 @@ commit-settle-2-requires-clause-safe generics ghosts known after leaves =
         | inl way ↦ inl (way.if-selector.is, way.value-is)
         | inr way ↦ inr (way.if-selector.is, way.value-is)
       ]) in
-    let over : IsHalfway known.args.pages.now ghosts.before [] d =
-      subst (λ it. IsHalfway known.args.pages.now ghosts.before it d)
+    let over : IsHalfway known.args.pages.now (generics.D-Disk.state known.args.disk.old).view [] d =
+      subst (λ it. IsHalfway known.args.pages.now (generics.D-Disk.state known.args.disk.old).view it d)
         (grind only (known.next.ensures.value, known.in-None.is)) known.loop-page.invariant.0 in
     let byte : known.if-selector-2.value ≡ flag (not s) =
       flag-is s known.if-selector-2.value (elim known.if-selector-2.branch [
@@ -137,17 +137,17 @@ commit-settle-2-requires-clause-safe generics ghosts known after leaves =
     let mid-is : mid ≡ synced (wrote (spare s) description d) =
       known.settle.ensures.done known.in_ok-settle.field-0 known.in_ok-settle.is
       ∙ ap (λ it. synced (wrote it description d)) at in
-    let is_ready : IsReady s known.args.pages.now description ghosts.before mid =
-      subst (IsReady s known.args.pages.now description ghosts.before) (sym mid-is)
-        (ready s known.args.pages.now description ghosts.before d over) in
+    let is_ready : IsReady s known.args.pages.now description (generics.D-Disk.state known.args.disk.old).view mid =
+      subst (IsReady s known.args.pages.now description (generics.D-Disk.state known.args.disk.old).view) (sym mid-is)
+        (ready s known.args.pages.now description (generics.D-Disk.state known.args.disk.old).view d over) in
     subst (λ it. generics.D-Disk.allows it after) (sym known.settle.ensures.same)
       (subst (λ it. generics.D-Disk.allows it after) (sym known.loop-page.invariant.1)
         (known.requires.safe after
-          (switch-safe s known.args.pages.now description ghosts.before mid known.requires.size known.requires.fit
+          (switch-safe s known.args.pages.now description (generics.D-Disk.state known.args.disk.old).view mid known.requires.size known.requires.fit
             is_ready after (subst (λ it. Leaves (wrote 0 (it ∷ []) mid) after) byte leaves))))
 
 pub commit-returns-in_err-settle-2-clause-always {𝓁} : commit-returns-in_err-settle-2-clause-always-goal {𝓁}
-commit-returns-in_err-settle-2-clause-always generics ghosts known after leaves =
+commit-returns-in_err-settle-2-clause-always generics known after leaves =
     let state = generics.D-Disk.state in
     let d = state known.loop-page.disk in
     let s = known.args.selector in
@@ -157,8 +157,8 @@ commit-returns-in_err-settle-2-clause-always generics ghosts known after leaves 
         | inl way ↦ inl (way.if-selector.is, way.value-is)
         | inr way ↦ inr (way.if-selector.is, way.value-is)
       ]) in
-    let over : IsHalfway known.args.pages.now ghosts.before [] d =
-      subst (λ it. IsHalfway known.args.pages.now ghosts.before it d)
+    let over : IsHalfway known.args.pages.now (generics.D-Disk.state known.args.disk.old).view [] d =
+      subst (λ it. IsHalfway known.args.pages.now (generics.D-Disk.state known.args.disk.old).view it d)
         (grind only (known.next.ensures.value, known.in-None.is)) known.loop-page.invariant.0 in
     let byte : known.if-selector-2.value ≡ flag (not s) =
       flag-is s known.if-selector-2.value (elim known.if-selector-2.branch [
@@ -169,15 +169,15 @@ commit-returns-in_err-settle-2-clause-always generics ghosts known after leaves 
     let mid-is : mid ≡ synced (wrote (spare s) description d) =
       known.settle.ensures.done known.in_ok-settle.field-0 known.in_ok-settle.is
       ∙ ap (λ it. synced (wrote it description d)) at in
-    let is_ready : IsReady s known.args.pages.now description ghosts.before mid =
-      subst (IsReady s known.args.pages.now description ghosts.before) (sym mid-is)
-        (ready s known.args.pages.now description ghosts.before d over) in
-    switch-safe s known.args.pages.now description ghosts.before mid known.requires.size known.requires.fit is_ready
+    let is_ready : IsReady s known.args.pages.now description (generics.D-Disk.state known.args.disk.old).view mid =
+      subst (IsReady s known.args.pages.now description (generics.D-Disk.state known.args.disk.old).view) (sym mid-is)
+        (ready s known.args.pages.now description (generics.D-Disk.state known.args.disk.old).view d over) in
+    switch-safe s known.args.pages.now description (generics.D-Disk.state known.args.disk.old).view mid known.requires.size known.requires.fit is_ready
       after
       (subst (λ it. Leaves (wrote 0 (it ∷ []) mid) after) byte (known.settle-2.ensures.always after leaves))
 
 pub commit-returns-clause-always {𝓁} : commit-returns-clause-always-goal {𝓁}
-commit-returns-clause-always generics ghosts known after leaves =
+commit-returns-clause-always generics known after leaves =
     let state = generics.D-Disk.state in
     let d = state known.loop-page.disk in
     let s = known.args.selector in
@@ -187,8 +187,8 @@ commit-returns-clause-always generics ghosts known after leaves =
         | inl way ↦ inl (way.if-selector.is, way.value-is)
         | inr way ↦ inr (way.if-selector.is, way.value-is)
       ]) in
-    let over : IsHalfway known.args.pages.now ghosts.before [] d =
-      subst (λ it. IsHalfway known.args.pages.now ghosts.before it d)
+    let over : IsHalfway known.args.pages.now (generics.D-Disk.state known.args.disk.old).view [] d =
+      subst (λ it. IsHalfway known.args.pages.now (generics.D-Disk.state known.args.disk.old).view it d)
         (grind only (known.next.ensures.value, known.in-None.is)) known.loop-page.invariant.0 in
     let byte : known.if-selector-2.value ≡ flag (not s) =
       flag-is s known.if-selector-2.value (elim known.if-selector-2.branch [
@@ -199,15 +199,15 @@ commit-returns-clause-always generics ghosts known after leaves =
     let mid-is : mid ≡ synced (wrote (spare s) description d) =
       known.settle.ensures.done known.in_ok-settle.field-0 known.in_ok-settle.is
       ∙ ap (λ it. synced (wrote it description d)) at in
-    let is_ready : IsReady s known.args.pages.now description ghosts.before mid =
-      subst (IsReady s known.args.pages.now description ghosts.before) (sym mid-is)
-        (ready s known.args.pages.now description ghosts.before d over) in
-    switch-safe s known.args.pages.now description ghosts.before mid known.requires.size known.requires.fit is_ready
+    let is_ready : IsReady s known.args.pages.now description (generics.D-Disk.state known.args.disk.old).view mid =
+      subst (IsReady s known.args.pages.now description (generics.D-Disk.state known.args.disk.old).view) (sym mid-is)
+        (ready s known.args.pages.now description (generics.D-Disk.state known.args.disk.old).view d over) in
+    switch-safe s known.args.pages.now description (generics.D-Disk.state known.args.disk.old).view mid known.requires.size known.requires.fit is_ready
       after
       (subst (λ it. Leaves (wrote 0 (it ∷ []) mid) after) byte (known.settle-2.ensures.always after leaves))
 
 pub commit-returns-clause-done {𝓁} : commit-returns-clause-done-goal {𝓁}
-commit-returns-clause-done generics ghosts known now is =
+commit-returns-clause-done generics known now is =
     let state = generics.D-Disk.state in
     let d = state known.loop-page.disk in
     let s = known.args.selector in
@@ -217,8 +217,8 @@ commit-returns-clause-done generics ghosts known now is =
         | inl way ↦ inl (way.if-selector.is, way.value-is)
         | inr way ↦ inr (way.if-selector.is, way.value-is)
       ]) in
-    let over : IsHalfway known.args.pages.now ghosts.before [] d =
-      subst (λ it. IsHalfway known.args.pages.now ghosts.before it d)
+    let over : IsHalfway known.args.pages.now (generics.D-Disk.state known.args.disk.old).view [] d =
+      subst (λ it. IsHalfway known.args.pages.now (generics.D-Disk.state known.args.disk.old).view it d)
         (grind only (known.next.ensures.value, known.in-None.is)) known.loop-page.invariant.0 in
     let byte : known.if-selector-2.value ≡ flag (not s) =
       flag-is s known.if-selector-2.value (elim known.if-selector-2.branch [
@@ -229,9 +229,9 @@ commit-returns-clause-done generics ghosts known now is =
     let mid-is : mid ≡ synced (wrote (spare s) description d) =
       known.settle.ensures.done known.in_ok-settle.field-0 known.in_ok-settle.is
       ∙ ap (λ it. synced (wrote it description d)) at in
-    let is_ready : IsReady s known.args.pages.now description ghosts.before mid =
-      subst (IsReady s known.args.pages.now description ghosts.before) (sym mid-is)
-        (ready s known.args.pages.now description ghosts.before d over) in
+    let is_ready : IsReady s known.args.pages.now description (generics.D-Disk.state known.args.disk.old).view mid =
+      subst (IsReady s known.args.pages.now description (generics.D-Disk.state known.args.disk.old).view) (sym mid-is)
+        (ready s known.args.pages.now description (generics.D-Disk.state known.args.disk.old).view d over) in
     let now-is : not s ≡ now = grind only (is) in
     let end-is =
       known.settle-2.ensures.done known.in_ok-settle-2.field-0 known.in_ok-settle-2.is
@@ -239,8 +239,8 @@ commit-returns-clause-done generics ghosts known now is =
     subst
       (λ it. IsSettled it (state known.args.disk.new)
         × ((state known.args.disk.new).view
-          ≡ after_commit s known.args.pages.now description ghosts.before))
+          ≡ after_commit s known.args.pages.now description (generics.D-Disk.state known.args.disk.old).view))
       now-is
       (subst
-        (λ it. IsSettled (not s) it × (it.view ≡ after_commit s known.args.pages.now description ghosts.before))
-        (sym end-is) (switched s known.args.pages.now description ghosts.before mid is_ready))
+        (λ it. IsSettled (not s) it × (it.view ≡ after_commit s known.args.pages.now description (generics.D-Disk.state known.args.disk.old).view))
+        (sym end-is) (switched s known.args.pages.now description (generics.D-Disk.state known.args.disk.old).view mid is_ready))

@@ -9,9 +9,9 @@ from Rattle.engine.crate.proofs.Committing use
 from Rattle.engine.specs.Bytes use After, committed, file_of
 from Rattle.engine.specs.Place use IsFair, Placed, avail
 from Rattle.engine.specs.Stores use
-    Describes, HasTree, Holds, IsIn, IsOpen, RootPlaced, Stores, World, described, freed, is_node, root_of, settled, undone
+    Describes, Has, HasTree, Holds, Is, IsOpen, RootPlaced, Stores, committed_in, committed_of, described, freed, is_node, now_in, now_of, root_of, settled, undone
 from Rattle.engine.specs.Twins use Agree, hit-itself
-from Rattle.engine.types use Placer, Tree, store-State as State
+from Rattle.engine.types use Placer, Tree, store-State as State, store-Store as Store
 from Rattle.tree.specs.Map use Key, less, lookup, remove
 from Rattle.tree.specs.Tree use Entries, File, IsRoot, count, root_entries, root_uses, uses
 from Rattle.tree.types use Loaded, Stored, nodes-Child as Child
@@ -28,11 +28,51 @@ from std.Path use ap, subst, sym, ◌∙◌
 
 ruleset default_tactic = (auto, append-nil, append_assoc)
 
+-- ---- What a call finds, and leaves
+
+-- A store before a call: what a read of its file gives, how high its tree is now, and its entries.
+pub record World : Type 0 where
+  pub bytes : Bytes
+  pub height : ℕ
+  pub committed : Entries
+  pub now : Entries
+
+abbrev pub world_in : Disk → State → World
+world_in d it = record { bytes = d.view; height = it.height; committed = committed_in d it; now = now_in d it }
+
+pub record IsIn (world : World) (d : Disk) (it : State) : Type 0 where
+  pub holds : Holds d it world.committed world.now
+  pub same : d.view ≡ world.bytes
+  pub level : holds.0.height ≡ world.height
+  pub base : holds.0.has.height ≡ it.tree_height
+  pub now_level : world.height ≡ it.height
+
+pub is-in : (d : Disk) (it : State) → Is d it (committed_in d it) (now_in d it) → IsIn (world_in d it) d it
+is-in _ _ is = record { holds = is.holds; same = refl; level = is.level; base = is.base; now_level = refl }
+
+pub has-now :
+    {D : Type 0} (state : D → Disk) (store : Store D) (old new : Entries) → store.broken ≡ false
+    → Is (state store.nodes.disk) store.state old new → Has state store old new
+has-now state store old new fine is =
+    let d = state store.nodes.disk in
+    let it = store.state in
+    let committed : committed_of state store ≡ old =
+      ap (λ n. root_entries (file_of d.view) n (root_of it.tree)) (sym is.base) ∙ is.holds.0.has.holds in
+    let now : now_of state store ≡ new =
+      ap (λ n. root_entries (file_of d.view) n it.root) (sym is.level) ∙ is.holds.0.holds in
+    record {
+      fine = fine;
+      works = λ _. subst (λ old. Is d it old (now_of state store)) (sym committed) (subst (Is d it old) (sym now) is);
+      committed = committed;
+      now = now;
+    }
+
 -- ---- Before a commit
 
-abbrev pub changed_to : State → Option Child → List ℕ → ℕ → State
-changed_to it root replaced entries = record {
-  selector = it.selector; tree = it.tree; root = root; placer = it.placer; replaced = replaced; entries = entries;
+abbrev pub changed_to : State → Option Child → ℕ → List ℕ → ℕ → State
+changed_to it root height replaced entries = record {
+  selector = it.selector; tree = it.tree; tree_height = it.tree_height; root = root; height = height; placer = it.placer;
+  replaced = replaced; entries = entries;
   changed = true;
 }
 
@@ -43,11 +83,12 @@ pub holds-changed :
     → ((p : ℕ)
       → root_uses (file_of world.bytes) height root p + count replaced p
         ≡ root_uses (file_of world.bytes) world.height it.root p + count it.replaced p)
-    → Holds d (changed_to it root replaced entries) world.committed now
+    → Is d (changed_to it root height replaced entries) world.committed now
 holds-changed world d it height root replaced entries now is sound holds counted balance =
     let store = is.holds.0 in
     let back = sym is.same in
-    (record {
+    record {
+      holds = (record {
         settled = store.settled;
         describes = store.describes;
         has = store.has;
@@ -65,16 +106,20 @@ holds-changed world d it height root replaced entries now is sound holds counted
           let was = store.balance p in
           omega only (new, old, level, step, was);
       },
-      λ never. absurd (grind only (never)))
+      λ never. absurd (grind only (never)));
+      level = refl;
+      base = is.base;
+    }
   where
     it_root : Option Child
     it_root = it.root
 
 pub holds-undone :
-    (world : World) (d : Disk) (it : State) → IsIn world d it → Holds d (undone it) world.committed world.committed
+    (world : World) (d : Disk) (it : State) → IsIn world d it → Is d (undone it) world.committed world.committed
 holds-undone world d it is =
     let store = is.holds.0 in
-    (record {
+    record {
+      holds = (record {
         settled = store.settled;
         describes = store.describes;
         has = store.has;
@@ -86,7 +131,10 @@ holds-undone world d it is =
         counted = store.has.counted;
         balance = λ p. omega;
       },
-      λ _. refl)
+      λ _. refl);
+      level = is.base;
+      base = is.base;
+    }
 
 either : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
 either true = inl refl
@@ -171,7 +219,7 @@ flags false true is = absurd (omega only (is))
 
 abbrev pub laid : State → Placer → State
 laid it placed = record {
-  selector = it.selector; tree = it.tree; root = None; placer = placed; replaced = it.replaced; entries = it.entries;
+  selector = it.selector; tree = it.tree; tree_height = it.tree_height; root = None; height = it.height; placer = placed; replaced = it.replaced; entries = it.entries;
   changed = it.changed;
 }
 
@@ -186,7 +234,7 @@ pub record Commits (world : World) (d : Disk) (it : State) (page : ℕ) (placed 
   pub done :
     (next : Disk) (selector : Bool) → IsSettled selector next
     → next.view ≡ after_commit it.selector placed.written description world.bytes
-    → Holds next (settled (laid it placed) selector (next_tree it page placed)) world.now world.now
+    → Is next (settled (laid it placed) selector (next_tree it page placed)) world.now world.now
 
 pub commits :
     (world : World) (d : Disk) (it : State) (page : ℕ) (placed : Placer) (description : List ℕ) → IsIn world d it
@@ -222,11 +270,16 @@ commits world d it page placed description is to describes full =
           subst (λ s. Describes (read (spare (not s)) 4096 next.view) tree) (sym switched)
             (subst (λ s. Describes (read (spare s) 4096 next.view) tree) (sym (twice it.selector))
               (subst (λ page. Describes page tree) (sym after.describes) describes)) in
-        (new-open next selector tree (freed placed it.replaced) it.entries world.now settled there
-            (finds-new d it.selector it.tree tree it.root it.placer placed it.replaced it.entries world.committed world.now
-              store new refl refl description next.view after)
-            refl refl,
-          λ _. refl);
+        let new = finds-new d it.selector it.tree tree it.root it.placer placed it.replaced it.entries world.committed
+          world.now store new refl refl description next.view after in
+        let level = new.level ∙ is.level ∙ is.now_level in
+        record {
+          holds = (new-open next selector store.height tree (freed placed it.replaced) it.entries world.now settled there
+            new refl refl,
+            λ _. refl);
+          level = level;
+          base = level;
+        };
     }
   where
     twice : (it : Bool) → not (not it) ≡ it

@@ -6,9 +6,9 @@ from Rattle.commit.crate.given use commit-given
 from Rattle.commit.crate.proofs.States use IsHalfway
 from Rattle.commit.specs.Disk use Bytes
 
-abbrev pub commit {𝓁} : (generics : _) → (ghosts : _) → commit-given {𝓁, _} generics ghosts
-commit generics ghosts = record {
+abbrev pub commit {𝓁} : (generics : _) → commit-given {𝓁, _} generics
+commit generics = record {
   loop-page = λ now.
-    IsHalfway now.pages.now ghosts.before now.page-iterator (generics.D-Disk.state now.disk.old)
+    IsHalfway now.pages.now (generics.D-Disk.state now.args.disk.old).view now.page-iterator (generics.D-Disk.state now.disk.old)
     × (generics.D-Disk.claim now.disk.old ≡ generics.D-Disk.claim now.args.disk.old);
 }

@@ -150,11 +150,17 @@ fn open(disk: SimDisk) -> Result<Store<SimDisk>, String> {
 
 /// Checks what a program that uses the store can't see. Its transaction has to be over.
 fn verify(store: &mut Store<SimDisk>) -> Result<(), Error<io::Error>> {
-    let mut unused = find_free(&mut store.nodes, &store.state.tree)?;
+    let (mut unused, height) = find_free(&mut store.nodes, &store.state.tree)?;
     let mut free = store.state.placer.free.clone();
     unused.sort();
     free.sort();
-    if unused != free { Err(Error::Corrupt("the free pages are wrong")) } else { Ok(()) }
+    if unused != free {
+        return Err(Error::Corrupt("the free pages are wrong"));
+    }
+    if height != store.state.height || height != store.state.tree_height {
+        return Err(Error::Corrupt("the height is wrong"));
+    }
+    Ok(())
 }
 
 /// How many nodes a commit would write now.

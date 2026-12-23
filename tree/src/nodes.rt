@@ -66,7 +66,12 @@ pub fn loaded(node: Node) -> Child
 }
 
 /// Takes a child out, to change it. Its place has to be filled again.
-pub fn take_at<P: Pages>(children: &mut Vec<(Vec<u8>, Child)>, at: usize, pages: &mut P, replaced: &mut Vec<u64>) -> Result<Node, P::Error>
+pub fn take_at<P: Pages>(
+    children: &mut Vec<(Vec<u8>, Child)>,
+    at: usize,
+    pages: &mut P,
+    replaced: &mut Vec<u64>,
+) -> Result<Node, P::Error>
     requires { at < length children.old }
     ensures reads {
         (node : _) → result ≡ Ok node → specs.tree.TakenAt (P-Pages.file (P-Pages.kept pages.old)) children.old at node children.new
@@ -102,7 +107,10 @@ pub fn get<P: Pages>(root: &Option<Child>, key: &[u8], pages: &mut P) -> Result<
 
 fn get_child<P: Pages>(child: &Child, key: &[u8], pages: &mut P) -> Result<Option<Vec<u8>>, P::Error>
     ghost height: { ℕ }
-    requires { specs.tree.IsSound (P-Pages.file (P-Pages.kept pages.old)) height (specs.tree.node_of (P-Pages.file (P-Pages.kept pages.old)) child.now) }
+    requires {
+        specs.tree.IsSound (P-Pages.file (P-Pages.kept pages.old)) height
+            (specs.tree.node_of (P-Pages.file (P-Pages.kept pages.old)) child.now)
+    }
     ensures finds {
         (value : _) → result ≡ Ok value
         → value ≡ specs.map.lookup key.now (specs.tree.inside (P-Pages.file (P-Pages.kept pages.old)) height child.now)
@@ -160,32 +168,39 @@ fn get_branch<P: Pages>(children: &[(Vec<u8>, Child)], key: &[u8], pages: &mut P
 
 type Halves = (Node, Option<(Vec<u8>, Node)>);
 
-/// Returns the new root, and whether the key is new.
+/// Returns the new root, whether the key is new, and the tree's height now.
 pub fn put_root<P: Pages>(
     root: Option<Child>,
+    height: u64,
     key: &[u8],
     value: &[u8],
     pages: &mut P,
     replaced: &mut Vec<u64>,
-) -> Result<(Child, bool), P::Error>
-    ghost file: { specs.tree.File }
-    ghost height: { ℕ }
-    requires same { P-Pages.file (P-Pages.kept pages.old) ≡ file }
-    requires sound { specs.tree.IsRoot file height root }
+) -> Result<(Child, bool, u64), P::Error>
+    requires low { height + 1 < 2 ^ 64 }
+    requires sound { (file : _) → P-Pages.file (P-Pages.kept pages.old) ≡ file → specs.tree.IsRoot file height root }
     requires fits { specs.tree.Fits key.now value.now }
     ensures puts {
-        (done : _) → result ≡ Ok done
+        (file : _) → P-Pages.file (P-Pages.kept pages.old) ≡ file
+        → (done : _) → result ≡ Ok done
         → specs.tree.IsNewRoot file height
             (specs.map.put key.now value.now (specs.tree.root_entries file height root)) done.0
     }
+    ensures levels {
+        (file : _) → P-Pages.file (P-Pages.kept pages.old) ≡ file
+        → (done : _) → result ≡ Ok done
+        → (now : ℕ) → specs.tree.IsSound file now (specs.tree.node_of file done.0) → now ≡ done.2
+    }
     ensures counts {
-        (done : _) → result ≡ Ok done
+        (file : _) → P-Pages.file (P-Pages.kept pages.old) ≡ file
+        → (done : _) → result ≡ Ok done
         → specs.tree.Counts done.1 key.now value.now (specs.tree.root_entries file height root)
     }
     ensures fails { (error : _) → result ≡ Err error → P-Pages.may_fail error }
     ensures keeps { P-Pages.kept pages.new ≡ P-Pages.kept pages.old }
     ensures balances {
-        (done : _) → result ≡ Ok done
+        (file : _) → P-Pages.file (P-Pages.kept pages.old) ≡ file
+        → (done : _) → result ≡ Ok done
         → (now : ℕ) → specs.tree.IsSound file now (specs.tree.node_of file done.0)
         → (p : ℕ)
         → specs.tree.uses file now done.0 p + specs.tree.count replaced.new p
@@ -193,11 +208,12 @@ pub fn put_root<P: Pages>(
     }
 {
     let Some(child) = root else {
-        return Ok((single(key, value), true));
+        return Ok((single(key, value), true, 0));
     };
     let node = take_child(child, pages, replaced)?;
     let (halves, is_new) = put_under(node, key, value, pages, replaced)?;
-    Ok((grow(halves), is_new))
+    let (root, height) = grow(halves, height);
+    Ok((root, is_new, height))
 }
 
 /// A tree of one entry.
@@ -210,51 +226,63 @@ fn single(key: &[u8], value: &[u8]) -> Child
     loaded(Node::Leaf(entries))
 }
 
-/// If a root had to split, the two get a parent.
-fn grow(halves: Halves) -> Child
+/// If a root had to split, the two get a parent. Returns the height too.
+fn grow(halves: Halves, height: u64) -> (Child, u64)
+    requires { height + 1 < 2 ^ 64 }
     ensures {
-        (file : _) (height : ℕ) (entries : _) → specs.tree.Holds file height entries halves.0 halves.1
-        → specs.tree.IsNewRoot file height entries result
+        (file : _) (entries : _) → specs.tree.Holds file height entries halves.0 halves.1
+        → specs.tree.IsNewRoot file height entries result.0
+    }
+    ensures levels {
+        (file : _) (entries : _) → specs.tree.Holds file height entries halves.0 halves.1
+        → (now : ℕ) → specs.tree.IsSound file now (specs.tree.node_of file result.0) → now ≡ result.1
     }
     ensures uses {
-        (file : _) (height : ℕ) (entries : _) → specs.tree.Holds file height entries halves.0 halves.1
-        → (now : ℕ) → specs.tree.IsSound file now (specs.tree.node_of file result)
+        (file : _) (entries : _) → specs.tree.Holds file height entries halves.0 halves.1
+        → (now : ℕ) → specs.tree.IsSound file now (specs.tree.node_of file result.0)
         → (p : ℕ)
-        → specs.tree.uses file now result p
+        → specs.tree.uses file now result.0 p
           ≡ specs.tree.under file height halves.0 p + specs.tree.more_uses file height halves.1 p
     }
 {
     let (left, more) = halves;
     let Some((first, right)) = more else {
-        return loaded(left);
+        return (loaded(left), height);
     };
     let mut children = Vec::new();
     children.push((Vec::new(), loaded(left)));
     children.push((first, loaded(right)));
-    loaded(Node::Branch(children))
+    (loaded(Node::Branch(children)), height + 1)
 }
 
 /// Returns the node, what it had no room for with the first key that may have, and whether the key is new.
-fn put_under<P: Pages>(node: Node, key: &[u8], value: &[u8], pages: &mut P, replaced: &mut Vec<u64>) -> Result<(Halves, bool), P::Error>
-    ghost file: { specs.tree.File }
+fn put_under<P: Pages>(
+    node: Node,
+    key: &[u8],
+    value: &[u8],
+    pages: &mut P,
+    replaced: &mut Vec<u64>,
+) -> Result<(Halves, bool), P::Error>
     ghost height: { ℕ }
-    requires same { P-Pages.file (P-Pages.kept pages.old) ≡ file }
-    requires sound { specs.tree.IsSound file height node }
+    requires sound { (file : _) → P-Pages.file (P-Pages.kept pages.old) ≡ file → specs.tree.IsSound file height node }
     requires fits { specs.tree.Fits key.now value.now }
     ensures puts {
-        (done : _) → result ≡ Ok done
+        (file : _) → P-Pages.file (P-Pages.kept pages.old) ≡ file
+        → (done : _) → result ≡ Ok done
         → specs.tree.Holds file height
             (specs.map.put key.now value.now (specs.tree.entries_of file height node))
             done.0.0 done.0.1
     }
     ensures counts {
-        (done : _) → result ≡ Ok done
+        (file : _) → P-Pages.file (P-Pages.kept pages.old) ≡ file
+        → (done : _) → result ≡ Ok done
         → specs.tree.Counts done.1 key.now value.now (specs.tree.entries_of file height node)
     }
     ensures fails { (error : _) → result ≡ Err error → P-Pages.may_fail error }
     ensures keeps { P-Pages.kept pages.new ≡ P-Pages.kept pages.old }
     ensures balances {
-        (done : _) → result ≡ Ok done → (p : ℕ)
+        (file : _) → P-Pages.file (P-Pages.kept pages.old) ≡ file
+        → (done : _) → result ≡ Ok done → (p : ℕ)
         → specs.tree.under file height done.0.0 p + specs.tree.more_uses file height done.0.1 p
           + specs.tree.count replaced.new p
           ≡ specs.tree.under file height node p + specs.tree.count replaced.old p
@@ -289,28 +317,32 @@ fn put_branch<P: Pages>(
     pages: &mut P,
     replaced: &mut Vec<u64>,
 ) -> Result<(Halves, bool), P::Error>
-    ghost file: { specs.tree.File }
     ghost height: { ℕ }
-    requires same { P-Pages.file (P-Pages.kept pages.old) ≡ file }
-    requires sound { specs.tree.AreKids file height children }
+    requires sound {
+        (file : _) → P-Pages.file (P-Pages.kept pages.old) ≡ file
+        → specs.tree.AreKids file height children
+    }
     requires small { specs.pages.sum (specs.tree.child_sizes children) ≤ 4093 }
     requires fits { specs.tree.Fits key.now value.now }
     ensures puts {
-        (done : _) → result ≡ Ok done
+        (file : _) → P-Pages.file (P-Pages.kept pages.old) ≡ file
+        → (done : _) → result ≡ Ok done
         → specs.tree.Holds file (suc height)
             (specs.map.put key.now value.now
               (specs.tree.gather (specs.tree.inside file height) children))
             done.0.0 done.0.1
     }
     ensures counts {
-        (done : _) → result ≡ Ok done
+        (file : _) → P-Pages.file (P-Pages.kept pages.old) ≡ file
+        → (done : _) → result ≡ Ok done
         → specs.tree.Counts done.1 key.now value.now
             (specs.tree.gather (specs.tree.inside file height) children)
     }
     ensures fails { (error : _) → result ≡ Err error → P-Pages.may_fail error }
     ensures keeps { P-Pages.kept pages.new ≡ P-Pages.kept pages.old }
     ensures balances {
-        (done : _) → result ≡ Ok done → (p : ℕ)
+        (file : _) → P-Pages.file (P-Pages.kept pages.old) ≡ file
+        → (done : _) → result ≡ Ok done → (p : ℕ)
         → specs.tree.under file (suc height) done.0.0 p + specs.tree.more_uses file (suc height) done.0.1 p
           + specs.tree.count replaced.new p
           ≡ specs.tree.total (λ child. specs.tree.uses file height child p) children + specs.tree.count replaced.old p
@@ -328,19 +360,22 @@ fn put_child<P: Pages>(
     pages: &mut P,
     replaced: &mut Vec<u64>,
 ) -> Result<bool, P::Error>
-    ghost file: { specs.tree.File }
     ghost height: { ℕ }
-    requires same { P-Pages.file (P-Pages.kept pages.old) ≡ file }
-    requires sound { specs.tree.AreKids file height children.old }
+    requires sound {
+        (file : _) → P-Pages.file (P-Pages.kept pages.old) ≡ file
+        → specs.tree.AreKids file height children.old
+    }
     requires fits { specs.tree.Fits key.now value.now }
     ensures puts {
-        (is_new : _) → result ≡ Ok is_new
+        (file : _) → P-Pages.file (P-Pages.kept pages.old) ≡ file
+        → (is_new : _) → result ≡ Ok is_new
         → specs.tree.Refilled file height key.now value.now is_new children.old children.new
     }
     ensures fails { (error : _) → result ≡ Err error → P-Pages.may_fail error }
     ensures keeps { P-Pages.kept pages.new ≡ P-Pages.kept pages.old }
     ensures balances {
-        (done : _) → result ≡ Ok done → (p : ℕ)
+        (file : _) → P-Pages.file (P-Pages.kept pages.old) ≡ file
+        → (done : _) → result ≡ Ok done → (p : ℕ)
         → specs.tree.total (λ child. specs.tree.uses file height child p) children.new + specs.tree.count replaced.new p
           ≡ specs.tree.total (λ child. specs.tree.uses file height child p) children.old + specs.tree.count replaced.old p
     }
@@ -415,15 +450,16 @@ fn split_leaf(mut entries: Vec<(Vec<u8>, Vec<u8>)>) -> Halves
 }
 
 fn split_branch(mut children: Vec<(Vec<u8>, Child)>) -> Halves
-    ghost file: { specs.tree.File }
     ghost height: { ℕ }
-    requires sound { specs.tree.AreKids file height children }
+    requires sound { (file : specs.tree.File) × specs.tree.AreKids file height children }
     requires roomy { specs.tree.IsRoomy (specs.tree.child_sizes children) }
     ensures {
-        specs.tree.Holds file (suc height) (specs.tree.gather (specs.tree.inside file height) children) result.0 result.1
+        (file : _) → specs.tree.AreKids file height children
+        → specs.tree.Holds file (suc height) (specs.tree.gather (specs.tree.inside file height) children) result.0 result.1
     }
     ensures uses {
-        (p : ℕ)
+        (file : _) → specs.tree.AreKids file height children
+        → (p : ℕ)
         → specs.tree.under file (suc height) result.0 p + specs.tree.more_uses file (suc height) result.1 p
           ≡ specs.tree.total (λ child. specs.tree.uses file height child p) children
     }

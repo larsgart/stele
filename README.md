@@ -67,8 +67,12 @@ fn main() -> Result<()> {
 | `engine/` | **proved** | The store. `get`, `scan`, `put`, `delete`, `rollback` and `commit` do what they should to a sorted map with transactions. After a crash at any moment, opening the file gives the entries from before the commit or from after it. |
 | `commit/` | **proved** | Whenever a crash comes, also halfway through, the file is the old one or the new one, byte for byte. In the old one, only the pages being written may differ. |
 | `file/` | **proved** | The real file. Each read, write and sync makes the system call that it should, and does what `commit/` needs of a disk, if the kernel is as assumed below. One that fails, or is cut short, is never taken for done. |
+| `examples/rename/` | **proved** | A whole transaction: it moves an entry to another key and commits. A crash leaves all of that or nothing. |
 | `store/` | tested | Opening the file: its lock, and how it is made. |
 | `cli/` | tested | The command line. |
+
+To prove something about your own code, start from `examples/rename/`. Each call of the store needs `Works` and leaves it,
+so calls can follow each other in any order, and Rattle found that example's proof by itself.
 
 To trust the proofs, read the contracts in `engine/src/store.rt` and `engine/src/open.rt`, and the definitions that they
 use in the `specs/` of each folder. The checker reads `proofs/`.
@@ -79,8 +83,7 @@ use in the `specs/` of each folder. The checker reads `proofs/`.
   was last written, and nobody else writes to it. This is a precondition of `FileDisk::new`, and nothing checks it.
   Strictly, only a program that claims its system calls can meet it, and Rattle has no such claim for a file lock yet.
   `store::open` takes a lock, so it runs the proved code outside the theorem.
-- **Not proved:** that anything ends or succeeds: a proof says what an answer means, not that there is one. Each call is
-  proved from any state that the call before may leave, but no proof runs through a whole program of calls. `store/`,
+- **Not proved:** that anything ends or succeeds: a proof says what an answer means, not that there is one. `store/`,
   which opens the file and starts the proved code, isn't proved to meet its preconditions.
 - **Tested** by `check.sh`: 30,000 random histories against a plain map, on a simulated disk that cuts commits off, fails
   syncs, and keeps any mix of the unsynced bytes. Also the command line on real files, with the lock and killed loads.

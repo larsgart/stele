@@ -59,11 +59,14 @@ fn find_page(placer: &mut Placer) -> Option<u64>
 /// Gives each node that has changed a page that the current tree doesn't use, and adds what to write there. Returns
 /// `None` if the file is full.
 pub fn lay_out(child: Child, placer: &mut Placer) -> Option<Child>
-    ghost file: { specs.tree.File }
-    ghost height: { ℕ }
-    requires sound { specs.tree.IsSound file height (specs.tree.node_of file child) }
+    requires sound {
+        (file : specs.tree.File) × (height : ℕ) × specs.tree.IsSound file height (specs.tree.node_of file child)
+    }
     requires fair { specs.place.IsFair placer.old }
-    ensures { (new : _) → result ≡ Some new → specs.place.Placed file height child new placer.old placer.new }
+    ensures {
+        (file : _) (height : ℕ) → specs.tree.IsSound file height (specs.tree.node_of file child)
+        → (new : _) → result ≡ Some new → specs.place.Placed file height child new placer.old placer.new
+    }
 {
     let node = match child {
         Child::Stored(page) => return Some(Child::Stored(page)),
@@ -76,11 +79,12 @@ pub fn lay_out(child: Child, placer: &mut Placer) -> Option<Child>
 }
 
 fn lay_out_under(node: Node, placer: &mut Placer) -> Option<Node>
-    ghost file: { specs.tree.File }
-    ghost height: { ℕ }
-    requires sound { specs.tree.IsSound file height node }
+    requires sound { (file : specs.tree.File) × (height : ℕ) × specs.tree.IsSound file height node }
     requires fair { specs.place.IsFair placer.old }
-    ensures { (new : _) → result ≡ Some new → specs.place.PlacedUnder file height node new placer.old placer.new }
+    ensures {
+        (file : _) (height : ℕ) → specs.tree.IsSound file height node
+        → (new : _) → result ≡ Some new → specs.place.PlacedUnder file height node new placer.old placer.new
+    }
 {
     match node {
         Node::Leaf(entries) => Some(Node::Leaf(entries)),
@@ -89,13 +93,16 @@ fn lay_out_under(node: Node, placer: &mut Placer) -> Option<Node>
 }
 
 fn lay_out_all(children: Vec<(Vec<u8>, Child)>, placer: &mut Placer) -> Option<Vec<(Vec<u8>, Child)>>
-    ghost file: { specs.tree.File }
-    ghost height: { ℕ }
     requires sound {
-        specs.tree.Each (λ child. specs.tree.IsSound file height (specs.tree.node_of file child)) children
+        (file : specs.tree.File) × (height : ℕ)
+        × specs.tree.Each (λ child. specs.tree.IsSound file height (specs.tree.node_of file child)) children
     }
     requires fair { specs.place.IsFair placer.old }
-    ensures { (new : _) → result ≡ Some new → specs.place.AllPlaced file height children new placer.old placer.new }
+    ensures {
+        (file : _) (height : ℕ)
+        → specs.tree.Each (λ child. specs.tree.IsSound file height (specs.tree.node_of file child)) children
+        → (new : _) → result ≡ Some new → specs.place.AllPlaced file height children new placer.old placer.new
+    }
 {
     let mut new = Vec::new();
     for (key, child) in children {

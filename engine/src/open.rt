@@ -28,10 +28,12 @@ impl<D: Disk + Drop> Store<D> {
         ghost is: { specs.stores.Stores bytes entries }
         requires works { (D-Disk.state disk).works ≡ true }
         requires same { (D-Disk.state disk).view ≡ bytes }
+        ensures works {
+            (store : _) → result ≡ Ok store → specs.stores.Works D-Disk.state store
+        }
         ensures opens {
             (store : _) → result ≡ Ok store
-            → (store.broken ≡ false)
-              × specs.stores.Holds (D-Disk.state store.nodes.disk) store.state entries entries
+            → specs.stores.Has D-Disk.state store entries entries
         }
         ensures same { (store : _) → result ≡ Ok store → D-Disk.claim store.nodes.disk ≡ D-Disk.claim disk }
     {
@@ -52,11 +54,13 @@ impl<D: Disk + Drop> Store<D> {
             return Err(Error::Corrupt("the file is no store"));
         };
         let mut nodes = Nodes { disk };
-        let free = find_free(&mut nodes, &tree)?;
+        let (free, height) = find_free(&mut nodes, &tree)?;
         let state = State {
             selector,
             tree,
+            tree_height: height,
             root: child_of(&tree),
+            height,
             placer: Placer { free, pages: tree.pages, written: Vec::new() },
             replaced: Vec::new(),
             entries: tree.entries,
@@ -78,8 +82,8 @@ fn read_description(page: &[u8]) -> Option<Tree>
     Some(Tree { root, pages, entries })
 }
 
-/// Walks the tree, checks it, and returns the pages that it doesn't use.
-pub fn find_free<D: Disk>(nodes: &mut Nodes<D>, tree: &Tree) -> Result<Vec<u64>, Error<D::Error>>
+/// Walks the tree and checks it. Returns the pages that it doesn't use, and its height.
+pub fn find_free<D: Disk>(nodes: &mut Nodes<D>, tree: &Tree) -> Result<(Vec<u64>, u64), Error<D::Error>>
     ghost file: { specs.tree.File }
     ghost height: { ℕ }
     requires same { specs.bytes.file_of (D-Disk.state nodes.old.disk).view ≡ file }
@@ -90,11 +94,12 @@ pub fn find_free<D: Disk>(nodes: &mut Nodes<D>, tree: &Tree) -> Result<Vec<u64>,
           ≤ specs.stores.is_node p
     }
     ensures finds {
-        (free : _) → result ≡ Ok free → (p : ℕ)
+        (found : _) → result ≡ Ok found → (p : ℕ)
         → specs.tree.root_uses file height (specs.stores.root_of tree.now) p
-            + (specs.tree.count free p + specs.stores.past tree.now.pages p)
+            + (specs.tree.count found.0 p + specs.stores.past tree.now.pages p)
           ≡ specs.stores.is_node p
     }
+    ensures levels { (found : _) → result ≡ Ok found → found.1 ≡ height }
     ensures reads { D-Disk.state nodes.new.disk ≡ D-Disk.state nodes.old.disk }
     ensures claims { D-Disk.claim nodes.new.disk ≡ D-Disk.claim nodes.old.disk }
 {
@@ -109,7 +114,30 @@ pub fn find_free<D: Disk>(nodes: &mut Nodes<D>, tree: &Tree) -> Result<Vec<u64>,
     if seen.entries != tree.entries {
         return Err(Error::Corrupt("the count of entries is wrong"));
     }
-    Ok(unmarked(&used))
+    let height = if tree.root == 0 { 0 } else { height_of(nodes, tree.root)? };
+    Ok((unmarked(&used), height))
+}
+
+/// How many branches are above each leaf under this page.
+fn height_of<D: Disk>(nodes: &mut Nodes<D>, page: u64) -> Result<u64, Error<D::Error>>
+    ghost file: { specs.tree.File }
+    ghost height: { ℕ }
+    requires same { specs.bytes.file_of (D-Disk.state nodes.old.disk).view ≡ file }
+    requires sound { specs.tree.IsSound file height (file page) }
+    ensures finds { (found : _) → result ≡ Ok found → found ≡ height }
+    ensures reads { D-Disk.state nodes.new.disk ≡ D-Disk.state nodes.old.disk }
+    ensures claims { D-Disk.claim nodes.new.disk ≡ D-Disk.claim nodes.old.disk }
+{
+    let Node::Branch(children) = nodes.load(page)? else {
+        return Ok(0);
+    };
+    let Some((_, Child::Stored(first))) = children.first() else {
+        return Err(Error::Corrupt("a branch has no children"));
+    };
+    match height_of(nodes, *first)?.checked_add(1) {
+        Some(height) => Ok(height),
+        None => Err(Error::Corrupt("the tree is too deep")),
+    }
 }
 
 /// What a walk has met.

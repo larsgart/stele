@@ -1,0 +1,12 @@
+-- What renaming a key does to the entries.
+
+from Rattle.tree.specs.Map use Key, lookup, put, remove
+from Rattle.tree.specs.Tree use Entries
+from RattleGenerated.Prelude use List, None, Option, Some, ℕ
+
+abbrev pub moved : Option (List ℕ) → Key → Key → Entries → Entries
+moved None _ _ entries = entries
+moved (Some value) from to entries = put to value (remove from entries)
+
+abbrev pub renamed : Key → Key → Entries → Entries
+renamed from to entries = moved (lookup from entries) from to entries
