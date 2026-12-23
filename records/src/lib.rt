@@ -1,6 +1,8 @@
 //! Typed records on top of the store. `docs/records.md` says what is planned.
 #![targets("x86_64-linux")]
 
+pub mod tables;
 pub mod values;
 
+pub use crate::tables::{Error, Table};
 pub use crate::values::{Type, Value};

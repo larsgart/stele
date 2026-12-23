@@ -1,10 +1,12 @@
 load("@rattle//bazel:rules.bzl", "rattle_library")
 
-# Proved: typed values as bytes that keep their order.
+# Proved: tables of typed rows in the store.
 rattle_library(
     name = "records",
     visibility = ["//visibility:public"],
     deps = [
+        "//commit",
+        "//engine",
         "//tree",
         "@rattle//library/std",
     ],

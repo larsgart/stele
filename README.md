@@ -67,7 +67,7 @@ fn main() -> Result<()> {
 | `engine/` | **proved** | The store. `get`, `scan`, `put`, `delete`, `rollback` and `commit` do what they should to a sorted map with transactions. After a crash at any moment, opening the file gives the entries from before the commit or from after it. |
 | `commit/` | **proved** | Whenever a crash comes, also halfway through, the file is the old one or the new one, byte for byte. In the old one, only the pages being written may differ. |
 | `file/` | **proved** | The real file. Each read, write and sync makes the system call that it should, and does what `commit/` needs of a disk, if the kernel is as assumed below. One that fails, or is cut short, is never taken for done. |
-| `records/` | **proved**, so far | Only the encoding of typed values, for the records to come: the bytes are in the order of the values, and can be read in one way only. Nothing uses it yet. |
+| `records/` | **proved**, so far | The records to come. Typed values become bytes that keep their order and can be read in one way only. `get`, `insert`, `replace` and `delete` by primary key do to a row's entry what they should. No scans, indexes or schema in the file yet, so it isn't ready to use. |
 | `examples/rename/` | **proved** | A whole transaction: it moves an entry to another key and commits. A crash leaves all of that or nothing. |
 | `store/` | tested | Opening the file: its lock, and how it is made. |
 | `cli/` | tested | The command line. |

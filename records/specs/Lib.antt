@@ -1,4 +1,9 @@
 pub mod Order
+pub mod Tables
 pub mod Values
+pub use Rattle.records.specs.Tables as tables
 pub use Rattle.records.specs.Values as values
 pub use Rattle.core.specs.Numbers.Bits as bits
+pub use Rattle.engine.specs.Stores as stores
+pub use Rattle.tree.specs.Map as map
+pub use Rattle.tree.specs.Tree as tree

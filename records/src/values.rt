@@ -22,6 +22,41 @@ pub enum Value {
     Bytes(Vec<u8>),
 }
 
+pub fn has_type(value: &Value, kind: Type) -> bool
+    ensures { result ≡ true → specs.values.HasType value.now kind }
+{
+    match (value, kind) {
+        (Value::U64(_), Type::U64) => true,
+        (Value::I64(_), Type::I64) => true,
+        (Value::Bool(_), Type::Bool) => true,
+        (Value::Text(_), Type::Text) => true,
+        (Value::Bytes(_), Type::Bytes) => true,
+        _ => false,
+    }
+}
+
+pub fn copy_all(values: &[Value]) -> Vec<Value>
+    ensures { result ≡ values.now }
+{
+    let mut all = Vec::with_capacity(values.len());
+    for value in values {
+        all.push(copy(value));
+    }
+    all
+}
+
+fn copy(value: &Value) -> Value
+    ensures { result ≡ value.now }
+{
+    match value {
+        Value::U64(n) => Value::U64(*n),
+        Value::I64(n) => Value::I64(*n),
+        Value::Bool(b) => Value::Bool(*b),
+        Value::Text(text) => Value::Text(text.clone()),
+        Value::Bytes(bytes) => Value::Bytes(bytes.to_vec()),
+    }
+}
+
 // ---- Writing
 
 /// Writes several values, one after another. The first in which two rows differ decides their order.

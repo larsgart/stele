@@ -2,10 +2,11 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.records.crate.given use
+    tables-fits-given, values-copy_all-given,
     values-push_all-given, values-push_escaped-given, values-take_all-given, values-take_escaped-given
 from Rattle.records.types use values-Type as Kind
 from Rattle.records.specs.Values use HaveTypes, all_written, escaped, inside
-from RattleGenerated.Prelude use List, ◌++◌, ◌≡◌
+from RattleGenerated.Prelude use List, drop, length, ◌++◌, ◌≡◌
 
 abbrev pub values-push_escaped {𝓁} : values-push_escaped-given {𝓁, _}
 values-push_escaped = record {
@@ -28,4 +29,16 @@ values-take_all = record {
   loop-kind = λ now.
     (done : List Kind) × (now.kinds.now ≡ done ++ now.kind-iterator) × HaveTypes now.values done
     × (now.args.bytes.now ≡ all_written now.values ++ now.rest.now);
+}
+
+abbrev pub tables-fits {𝓁} : tables-fits-given {𝓁, _}
+tables-fits = record {
+  loop-at = λ now.
+    (length now.values.now ≡ length now.kinds.now)
+    × (HaveTypes (drop now.at now.values.now) (drop now.at now.kinds.now) → HaveTypes now.values.now now.kinds.now);
+}
+
+abbrev pub values-copy_all {𝓁} : values-copy_all-given {𝓁, _}
+values-copy_all = record {
+  loop-value = λ now. now.all ++ now.value-iterator ≡ now.values.now;
 }

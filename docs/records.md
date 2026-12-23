@@ -1,8 +1,8 @@
 # Records and indexes
 
 A new crate, `records/`, on top of `engine/`. It keeps tables of typed rows, with secondary and unique indexes, in the
-store's one sorted map. Steps 1 and 2 below are built. What the crate adds is one promise, to be proved: **an index never
-disagrees with its table.**
+store's one sorted map. Steps 1 and 2 below are built, and part of 3. What the crate adds is one promise, to be proved:
+**an index never disagrees with its table.**
 
 ## Use
 
@@ -79,7 +79,8 @@ A database is, for each table, a sorted list of rows with distinct primary keys.
    `examples/rename/` is the first proof of a whole transaction.
 2. **Encode.** Done. Values to ordered bytes and back (`records/src/values.rt`), proved in `records/specs/Order.antt`: rows
    compare as their bytes do, and the same bytes never read as two different rows.
-3. **Tables without indexes:** `insert`, `replace`, `get`, `delete` and `scan` by primary key, with the schema check.
+3. **Tables without indexes.** `insert`, `replace`, `get` and `delete` by primary key are done (`records/src/tables.rt`).
+   Left: `scan`, the schema in the file, and that a change to one row leaves all others as they were.
 4. **Indexes**, then unique ones, with random histories against a plain model in `check.sh`.
 5. Records in the command line and the README.
 

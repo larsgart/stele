@@ -1,0 +1,26 @@
+-- Which entry of the store a row is.
+
+from Rattle.records.specs.Values use HaveTypes, all_written
+from Rattle.records.types use tables-Table as Table, values-Type as Kind, values-Value as Value
+from Rattle.tree.specs.Map use Key, lookup
+from Rattle.tree.specs.Tree use Entries
+from RattleGenerated.Prelude use List, None, Option, Some, drop, length, take, ℕ, ◌%◌, ◌/◌, ◌∷◌, ◌≡◌, ◌≤◌
+
+-- The table's number, and 0 for the rows. Then the primary key's columns.
+abbrev pub key_of : ℕ → List Value → Key
+key_of number key = number / 256 ∷ number % 256 ∷ 0 ∷ all_written key
+
+abbrev pub row_key : ℕ → Table → List Value → Key
+row_key number table row = key_of number (take table.key row)
+
+abbrev pub row_value : Table → List Value → List ℕ
+row_value table row = all_written (drop table.key row)
+
+-- The table has this row.
+abbrev pub HasRow : Entries → ℕ → Table → List Value → Type 0
+HasRow entries number table row =
+    HaveTypes row table.columns × (lookup (row_key number table row) entries ≡ Some (row_value table row))
+
+-- It has no row with this primary key.
+abbrev pub IsFree : Entries → ℕ → List Value → Type 0
+IsFree entries number key = lookup (key_of number key) entries ≡ None

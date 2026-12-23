@@ -3,14 +3,21 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.records.crate.needs use
+    tables-fits-loop-at-preserved-goal, tables-get-returns-clause-finds-goal,
     values-push_escaped-loop-byte-preserved-goal,
     values-push_escaped-returns-goal, values-take_all-loop-kind-preserved-goal,
     values-take_escaped-loop-rest-preserved-goal
 from Rattle.records.specs.Order use inside-append
 from Rattle.records.specs.Values use HasType, HaveTypes, all_written, escaped, inside, written
+from Rattle.records.specs.Tables use HasRow, key_of
+from Rattle.std.contracts use string-String-read-Hidden as Hidden
+from Rattle.engine.specs.Stores use now_of
+from Rattle.tree.specs.Map use lookup
+from native.List use get_elem?, take-append-drop
 from Rattle.records.types use values-Type as Kind, values-Value as Value
 from Prim.Native.Nat use suc, zero
-from RattleGenerated.Prelude use List, [], drop, inl, inr, refl, ℕ, ◌++◌, ◌∷◌, ◌≡◌
+from RattleGenerated.Prelude use
+    List, None, Some, [], drop, inl, inr, length, refl, take, ℕ, ◌+◌, ◌≤◌, ◌++◌, ◌∷◌, ◌≡◌
 from std.List use append-nil, append_assoc
 from std.Path use ap, subst, sym, ◌∙◌
 
@@ -115,3 +122,83 @@ values-take_all-loop-kind-preserved known =
       bytes-are ∙ ap (λ it. all_written values ++ it) is
         ∙ sym (append_assoc (all_written values) (written value) after.now)
         ∙ ap (λ it. it ++ after.now) (sym (ap all_written pushed ∙ one-written values value)))
+
+-- ---- Tables
+
+from-at : {A : Type 0} (all : List A) (at : ℕ) (it : A) → get_elem? all at ≡ Some it → drop at all ≡ it ∷ drop (at + 1) all
+from-at [] _ _ never = absurd (grind only (never))
+from-at (first ∷ rest) zero it is = ap (λ a. a ∷ rest) (grind only (is))
+from-at (first ∷ rest) (suc at) it is =
+    let next : suc (at + 1) ≡ suc at + 1 = omega in
+    from-at rest at it is ∙ ap (λ n. it ∷ drop n (first ∷ rest)) next
+
+pub tables-fits-loop-at-preserved {𝓁} : tables-fits-loop-at-preserved-goal {𝓁}
+tables-fits-loop-at-preserved known =
+    let at = known.loop-at.at in
+    let value = known.element-values.value in
+    let kind = known.element-kinds.value in
+    let values-are = from-at known.args.values.now at value known.element-values.is in
+    let kinds-are = from-at known.args.kinds.now at kind known.element-kinds.is in
+    (known.loop-at.invariant.0, λ more.
+      known.loop-at.invariant.1
+        (subst (λ it. HaveTypes it (drop at known.args.kinds.now)) (sym values-are)
+          (subst (HaveTypes (value ∷ drop (at + 1) known.args.values.now)) (sym kinds-are)
+            (known.has_type.ensures.value known.if-not-has_type.is,
+              subst (λ n. HaveTypes (drop n known.args.values.now) (drop n known.args.kinds.now)) known.at.is more))))
+
+typed-length : (values : List Value) (kinds : List Kind) → HaveTypes values kinds → length values ≡ length kinds
+typed-length [] [] _ = refl
+typed-length (_ ∷ values) (_ ∷ kinds) (_, rest) = ap suc (typed-length values kinds rest)
+typed-length [] (_ ∷ _) never = absurd never
+typed-length (_ ∷ _) [] never = absurd never
+
+all-typed :
+    (one other : List Value) (kinds more : List Kind) → HaveTypes one kinds → HaveTypes other more
+    → HaveTypes (one ++ other) (kinds ++ more)
+all-typed [] _ [] _ _ typed = typed
+all-typed (_ ∷ one) other (_ ∷ kinds) more (first, rest) typed = (first, all-typed one other kinds more rest typed)
+all-typed [] _ (_ ∷ _) _ never _ = absurd never
+all-typed (_ ∷ _) _ [] _ never _ = absurd never
+
+taken : {A : Type 0} (n : ℕ) (all : List A) → n ≤ length all → length (take n all) ≡ n
+taken zero _ _ = refl
+taken (suc n) [] never = absurd (omega only (never))
+taken (suc n) (_ ∷ rest) within = ap suc (taken n rest (omega only (within)))
+
+front : {A : Type 0} (one other : List A) (n : ℕ) → length one ≡ n → (take n (one ++ other) ≡ one) × (drop n (one ++ other) ≡ other)
+front [] _ zero _ = (refl, refl)
+front (first ∷ one) other (suc n) is =
+    let (its, rest) = front one other n (omega only (is)) in
+    (ap (λ it. first ∷ it) its, rest)
+front [] _ (suc _) never = absurd (omega only (never))
+front (_ ∷ _) _ zero never = absurd (omega only (never))
+
+pub tables-get-returns-clause-finds {𝓁} : ⦃hidden : Hidden {𝓁}⦄ → tables-get-returns-clause-finds-goal {𝓁}
+tables-get-returns-clause-finds generics known row is =
+    let table = known.args.table.now in
+    let key = known.args.key.now in
+    let (rest, after) = known.in-Some-take_all.field-0 in
+    let (typed, bytes-are) = known.take_all-rest.ensures.value known.in-Some-take_all.field-0 known.in-Some-take_all.is in
+    let columns = known.deref.ensures.value in
+    let row-is : key ++ rest ≡ row =
+      ap (λ it. it ++ rest) (sym known.copy_all-row.ensures.value) ∙ sym known.append.ensures.elements ∙ grind only (is) in
+    let key-typed : HaveTypes key (take table.key table.columns) =
+      subst (HaveTypes key) (known.split_at-key_columns.ensures.front ∙ ap (take table.key) columns)
+        (known.fits.ensures.value known.if-not-fits.is) in
+    let rest-typed : HaveTypes rest (drop table.key table.columns) =
+      subst (HaveTypes rest) (known.split_at-key_columns.ensures.rest ∙ ap (drop table.key) columns) typed in
+    let within : table.key ≤ length table.columns = omega only (known.if-key-len.is, known.len.ensures.value) in
+    let long : length key ≡ table.key = typed-length key _ key-typed ∙ taken table.key table.columns within in
+    let (its, others) = front key rest table.key long in
+    let nothing : after.now ≡ [] = grind only (known.if-len-eq0.is) in
+    let value-is : known.in-Some.field-0 ≡ all_written rest =
+      sym known.deref-3.ensures.value ∙ bytes-are ∙ ap (λ it. all_written rest ++ it) nothing ∙ append-nil (all_written rest) in
+    let entries = now_of generics.D-Disk.state known.args.store.old in
+    let found : lookup (key_of known.args.number key) entries ≡ Some (all_written rest) =
+      ap (λ it. lookup it entries) (sym (known.deref-2.ensures.value ∙ known.entry_key.ensures.value))
+      ∙ sym (known.get.ensures.finds known.in-Ok.field-0 known.in-Ok.is) ∙ known.in-Some.is ∙ ap (λ it. Some it) value-is in
+    subst (λ row. HasRow entries known.args.number table row × (take table.key row ≡ key)) row-is
+      ((subst (HaveTypes (key ++ rest)) (take-append-drop table.key table.columns)
+          (all-typed key rest (take table.key table.columns) (drop table.key table.columns) key-typed rest-typed),
+        ap (λ it. lookup (key_of known.args.number it) entries) its ∙ found ∙ ap (λ it. Some (all_written it)) (sym others)),
+       its)

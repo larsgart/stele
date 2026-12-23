@@ -1,0 +1,224 @@
+//! Tables without indexes. A row is one entry of the store: `specs/Tables.antt` says which.
+
+use crate::values::{Type, Value, copy_all, has_type, push_all, take_all};
+use commit::Disk;
+use engine::Store;
+
+#[derive(Drop)]
+pub struct Table {
+    pub columns: Vec<Type>,
+    /// How many of the first columns are the primary key.
+    pub key: usize,
+}
+
+#[derive(Drop)]
+#[derive(Debug)]
+pub enum Error<E> {
+    Store(engine::Error<E>),
+    /// The values aren't of the table's types.
+    Shape,
+    /// An entry isn't a row of its table.
+    Corrupt,
+}
+
+/// Whether these values have these types.
+fn fits(values: &[Value], kinds: &[Type]) -> bool
+    ensures { result ≡ true → specs.values.HaveTypes values.now kinds.now }
+{
+    if values.len() != kinds.len() {
+        return false;
+    }
+    let mut at = 0;
+    while at < values.len() {
+        if !has_type(&values[at], kinds[at]) {
+            return false;
+        }
+        at += 1;
+    }
+    true
+}
+
+fn entry_key(number: u16, key: &[Value]) -> Vec<u8>
+    ensures { result ≡ specs.tables.key_of number key.now }
+{
+    let mut bytes = vec![(number / 256) as u8, (number % 256) as u8, 0];
+    push_all(&mut bytes, key);
+    bytes
+}
+
+/// The row with this primary key.
+pub fn get<D: Disk>(
+    store: &mut Store<D>,
+    number: u16,
+    table: &Table,
+    key: &[Value],
+) -> Result<Option<Vec<Value>>, Error<D::Error>>
+    requires { specs.stores.Works D-Disk.state store.old }
+    ensures works { specs.stores.Works D-Disk.state store.new }
+    ensures finds {
+        (row : _) → result ≡ Ok (Some row)
+        → specs.tables.HasRow (specs.stores.now_of D-Disk.state store.old) number table.now row
+          × (take table.now.key row ≡ key.now)
+    }
+    ensures lacks { result ≡ Ok None → specs.tables.IsFree (specs.stores.now_of D-Disk.state store.old) number key.now }
+    ensures keeps {
+        (D-Disk.state store.new.nodes.disk ≡ D-Disk.state store.old.nodes.disk)
+        × (store.new.state ≡ store.old.state) × (store.new.broken ≡ store.old.broken)
+    }
+    ensures same { D-Disk.claim store.new.nodes.disk ≡ D-Disk.claim store.old.nodes.disk }
+{
+    if table.key > table.columns.len() {
+        return Err(Error::Shape);
+    }
+    let (key_columns, columns) = table.columns.split_at(table.key);
+    if !fits(key, key_columns) {
+        return Err(Error::Shape);
+    }
+    let value = match store.get(&entry_key(number, key)) {
+        Ok(None) => return Ok(None),
+        Ok(Some(value)) => value,
+        Err(error) => return Err(Error::Store(error)),
+    };
+    let Some((mut rest, [])) = take_all(columns, &value) else {
+        return Err(Error::Corrupt);
+    };
+    let mut row = copy_all(key);
+    row.append(&mut rest);
+    Ok(Some(row))
+}
+
+/// Adds a row. Returns false, and changes nothing, if there is one with its primary key.
+pub fn insert<D: Disk>(
+    store: &mut Store<D>,
+    number: u16,
+    table: &Table,
+    row: &[Value],
+) -> Result<bool, Error<D::Error>>
+    requires { specs.stores.Works D-Disk.state store.old }
+    ensures works { specs.stores.Works D-Disk.state store.new }
+    ensures adds {
+        result ≡ Ok true
+        → specs.tables.IsFree (specs.stores.now_of D-Disk.state store.old) number (take table.now.key row.now)
+          × specs.values.HaveTypes row.now table.now.columns
+          × specs.stores.Has D-Disk.state store.new (specs.stores.committed_of D-Disk.state store.old)
+              (specs.map.put (specs.tables.row_key number table.now row.now) (specs.tables.row_value table.now row.now)
+                (specs.stores.now_of D-Disk.state store.old))
+    }
+    ensures refuses {
+        result ≡ Ok false
+        → ¬ (specs.tables.IsFree (specs.stores.now_of D-Disk.state store.old) number (take table.now.key row.now))
+          × specs.stores.Has D-Disk.state store.new (specs.stores.committed_of D-Disk.state store.old)
+              (specs.stores.now_of D-Disk.state store.old)
+    }
+    ensures fails {
+        (error : _) → result ≡ Err error → store.new.broken ≡ false → store.old.broken ≡ false
+        → specs.stores.Has D-Disk.state store.new (specs.stores.committed_of D-Disk.state store.old)
+              (specs.stores.now_of D-Disk.state store.old)
+          ⊎ specs.stores.Has D-Disk.state store.new (specs.stores.committed_of D-Disk.state store.old)
+              (specs.stores.committed_of D-Disk.state store.old)
+    }
+    ensures same { D-Disk.claim store.new.nodes.disk ≡ D-Disk.claim store.old.nodes.disk }
+{
+    if table.key > row.len() || !fits(row, &table.columns) {
+        return Err(Error::Shape);
+    }
+    let (key, rest) = row.split_at(table.key);
+    let key = entry_key(number, key);
+    match store.get(&key) {
+        Ok(None) => {}
+        Ok(Some(_)) => return Ok(false),
+        Err(error) => return Err(Error::Store(error)),
+    }
+    let mut value = Vec::new();
+    push_all(&mut value, rest);
+    match store.put(&key, &value) {
+        Ok(()) => Ok(true),
+        Err(error) => Err(Error::Store(error)),
+    }
+}
+
+/// Changes the row with this one's primary key into this one. Returns false, and changes nothing, if there is none.
+pub fn replace<D: Disk>(
+    store: &mut Store<D>,
+    number: u16,
+    table: &Table,
+    row: &[Value],
+) -> Result<bool, Error<D::Error>>
+    requires { specs.stores.Works D-Disk.state store.old }
+    ensures works { specs.stores.Works D-Disk.state store.new }
+    ensures changes {
+        result ≡ Ok true
+        → ¬ (specs.tables.IsFree (specs.stores.now_of D-Disk.state store.old) number (take table.now.key row.now))
+          × specs.values.HaveTypes row.now table.now.columns
+          × specs.stores.Has D-Disk.state store.new (specs.stores.committed_of D-Disk.state store.old)
+              (specs.map.put (specs.tables.row_key number table.now row.now) (specs.tables.row_value table.now row.now)
+                (specs.stores.now_of D-Disk.state store.old))
+    }
+    ensures refuses {
+        result ≡ Ok false
+        → specs.tables.IsFree (specs.stores.now_of D-Disk.state store.old) number (take table.now.key row.now)
+          × specs.stores.Has D-Disk.state store.new (specs.stores.committed_of D-Disk.state store.old)
+              (specs.stores.now_of D-Disk.state store.old)
+    }
+    ensures fails {
+        (error : _) → result ≡ Err error → store.new.broken ≡ false → store.old.broken ≡ false
+        → specs.stores.Has D-Disk.state store.new (specs.stores.committed_of D-Disk.state store.old)
+              (specs.stores.now_of D-Disk.state store.old)
+          ⊎ specs.stores.Has D-Disk.state store.new (specs.stores.committed_of D-Disk.state store.old)
+              (specs.stores.committed_of D-Disk.state store.old)
+    }
+    ensures same { D-Disk.claim store.new.nodes.disk ≡ D-Disk.claim store.old.nodes.disk }
+{
+    if table.key > row.len() || !fits(row, &table.columns) {
+        return Err(Error::Shape);
+    }
+    let (key, rest) = row.split_at(table.key);
+    let key = entry_key(number, key);
+    match store.get(&key) {
+        Ok(None) => return Ok(false),
+        Ok(Some(_)) => {}
+        Err(error) => return Err(Error::Store(error)),
+    }
+    let mut value = Vec::new();
+    push_all(&mut value, rest);
+    match store.put(&key, &value) {
+        Ok(()) => Ok(true),
+        Err(error) => Err(Error::Store(error)),
+    }
+}
+
+/// Removes the row with this primary key. Returns whether there was one.
+pub fn delete<D: Disk>(
+    store: &mut Store<D>,
+    number: u16,
+    table: &Table,
+    key: &[Value],
+) -> Result<bool, Error<D::Error>>
+    requires { specs.stores.Works D-Disk.state store.old }
+    ensures works { specs.stores.Works D-Disk.state store.new }
+    ensures removes {
+        (was_there : _) → result ≡ Ok was_there
+        → specs.stores.Has D-Disk.state store.new (specs.stores.committed_of D-Disk.state store.old)
+            (specs.map.remove (specs.tables.key_of number key.now) (specs.stores.now_of D-Disk.state store.old))
+    }
+    ensures tells {
+        (was_there : _) → result ≡ Ok was_there
+        → specs.tree.CountsDown was_there (specs.tables.key_of number key.now) (specs.stores.now_of D-Disk.state store.old)
+    }
+    ensures fails {
+        (error : _) → result ≡ Err error → store.new.broken ≡ false → store.old.broken ≡ false
+        → specs.stores.Has D-Disk.state store.new (specs.stores.committed_of D-Disk.state store.old)
+              (specs.stores.now_of D-Disk.state store.old)
+          ⊎ specs.stores.Has D-Disk.state store.new (specs.stores.committed_of D-Disk.state store.old)
+              (specs.stores.committed_of D-Disk.state store.old)
+    }
+    ensures same { D-Disk.claim store.new.nodes.disk ≡ D-Disk.claim store.old.nodes.disk }
+{
+    if table.key > table.columns.len() || !fits(key, &table.columns[..table.key]) {
+        return Err(Error::Shape);
+    }
+    match store.delete(&entry_key(number, key)) {
+        Ok(was_there) => Ok(was_there),
+        Err(error) => Err(Error::Store(error)),
+    }
+}
