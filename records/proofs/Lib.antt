@@ -1,0 +1,117 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.records.crate.needs use
+    values-push_escaped-loop-byte-preserved-goal,
+    values-push_escaped-returns-goal, values-take_all-loop-kind-preserved-goal,
+    values-take_escaped-loop-rest-preserved-goal
+from Rattle.records.specs.Order use inside-append
+from Rattle.records.specs.Values use HasType, HaveTypes, all_written, escaped, inside, written
+from Rattle.records.types use values-Type as Kind, values-Value as Value
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use List, [], drop, inl, inr, refl, ℕ, ◌++◌, ◌∷◌, ◌≡◌
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+-- ---- Writing
+
+zero-more : (old rest : List ℕ) → ((old ++ 0 ∷ []) ++ 255 ∷ []) ++ escaped rest ≡ old ++ escaped (0 ∷ rest)
+zero-more old rest =
+    append_assoc (old ++ 0 ∷ []) (255 ∷ []) (escaped rest) ∙ append_assoc old (0 ∷ []) (255 ∷ escaped rest)
+
+byte-more : (n : ℕ) (old rest : List ℕ) → ¬ (n ≡ 0) → (old ++ n ∷ []) ++ escaped rest ≡ old ++ escaped (n ∷ rest)
+byte-more zero _ _ never = absurd (never refl)
+byte-more (suc n) old rest _ = append_assoc old (suc n ∷ []) (escaped rest)
+
+pub values-push_escaped-loop-byte-preserved {𝓁} : values-push_escaped-loop-byte-preserved-goal {𝓁}
+values-push_escaped-loop-byte-preserved known =
+    let byte = known.in-Some.field-0.now in
+    let old = known.loop-byte.bytes in
+    let rest = known.borrow-next.new in
+    let next : known.loop-byte.byte-iterator ≡ byte ∷ rest = grind only (known.next.ensures.value, known.in-Some.is) in
+    let before = ap (λ it. old ++ escaped it) (sym next) ∙ known.loop-byte.invariant in
+    let pushed = known.push.ensures.value in
+    elim known.if-byte-eq0.branch [
+      | inl way ↦
+        ap (λ it. it ++ escaped rest)
+          (way.bytes-is ∙ way.push-then-byte-eq0.ensures.value ∙ ap (λ it. it ++ 255 ∷ []) pushed
+            ∙ ap (λ n. (old ++ n ∷ []) ++ 255 ∷ []) way.if-byte-eq0.is)
+        ∙ zero-more old rest ∙ ap (λ n. old ++ escaped (n ∷ rest)) (sym way.if-byte-eq0.is) ∙ before
+      | inr way ↦
+        ap (λ it. it ++ escaped rest) (way.bytes-is ∙ pushed) ∙ byte-more byte old rest way.if-byte-eq0.is ∙ before
+    ]
+
+pub values-push_escaped-returns {𝓁} : values-push_escaped-returns-goal {𝓁}
+values-push_escaped-returns known =
+    let old = known.loop-byte.bytes in
+    let done : known.loop-byte.byte-iterator ≡ [] = grind only (known.next.ensures.value, known.in-None.is) in
+    known.push-3.ensures.value ∙ ap (λ it. it ++ 0 ∷ []) known.push-2.ensures.value ∙ append_assoc old (0 ∷ []) (0 ∷ [])
+    ∙ ap (λ it. old ++ escaped it) (sym done) ∙ known.loop-byte.invariant
+
+-- ---- Reading
+
+one-more : (n : ℕ) (own rest : List ℕ) → ¬ (n ≡ 0) → inside own ++ n ∷ rest ≡ inside (own ++ n ∷ []) ++ rest
+one-more zero _ _ never = absurd (never refl)
+one-more (suc n) own rest _ =
+    sym (ap (λ it. it ++ rest) (inside-append own (suc n ∷ [])) ∙ append_assoc (inside own) (suc n ∷ []) rest)
+
+zero-less : (own rest : List ℕ) → inside own ++ 0 ∷ 255 ∷ rest ≡ inside (own ++ 0 ∷ []) ++ rest
+zero-less own rest =
+    sym (ap (λ it. it ++ rest) (inside-append own (0 ∷ [])) ∙ append_assoc (inside own) (0 ∷ 255 ∷ []) rest)
+
+pub values-take_escaped-loop-rest-preserved {𝓁} : values-take_escaped-loop-rest-preserved-goal {𝓁}
+values-take_escaped-loop-rest-preserved known =
+    let own = known.loop-rest.own in
+    let byte = known.element-rest.value in
+    let starts : known.loop-rest.rest.now ≡ byte ∷ known.middle-after.result.now =
+      known.element-rest.starts ∙ ap (λ it. byte ∷ it) known.middle-after.ensures.rest in
+    known.loop-rest.invariant ∙ ap (λ it. inside own ++ it) starts
+    ∙ elim known.if-byte-eq0.branch [
+        | inl way ↦
+          ap (λ n. inside own ++ n ∷ known.middle-after.result.now) way.if-byte-eq0.is
+          ∙ ap (λ it. inside own ++ 0 ∷ it)
+              (way.element-rest-2.starts
+                ∙ ap (λ it. way.element-rest-2.value ∷ it) way.middle-after-then-len-ge1.ensures.rest
+                ∙ ap (λ n. n ∷ way.middle-after-then-len-ge1.result.now) way.if-mark-ne255.is)
+          ∙ zero-less own way.middle-after-then-len-ge1.result.now
+          ∙ ap (λ it. inside (own ++ 0 ∷ []) ++ it.now) (sym way.rest-is)
+          ∙ ap (λ n. inside (own ++ n ∷ []) ++ known.if-byte-eq0.rest.now) (sym way.if-byte-eq0.is)
+        | inr way ↦
+          one-more byte own known.middle-after.result.now way.if-byte-eq0.is
+          ∙ ap (λ it. inside (own ++ byte ∷ []) ++ it.now) (sym way.rest-is)
+      ]
+    ∙ ap (λ it. inside it ++ known.if-byte-eq0.rest.now) (sym known.push.ensures.value)
+
+one-written : (values : List Value) (value : Value) → all_written (values ++ value ∷ []) ≡ all_written values ++ written value
+one-written [] value = append-nil (written value)
+one-written (first ∷ rest) value =
+    ap (λ it. written first ++ it) (one-written rest value)
+    ∙ sym (append_assoc (written first) (all_written rest) (written value))
+
+one-typed :
+    (values : List Value) (kinds : List Kind) (value : Value) (kind : Kind) → HaveTypes values kinds → HasType value kind
+    → HaveTypes (values ++ value ∷ []) (kinds ++ kind ∷ [])
+one-typed [] [] _ _ _ typed = (typed, tt)
+one-typed (_ ∷ values) (_ ∷ kinds) value kind (first, rest) typed = (first, one-typed values kinds value kind rest typed)
+one-typed [] (_ ∷ _) _ _ never _ = absurd never
+one-typed (_ ∷ _) [] _ _ never _ = absurd never
+
+pub values-take_all-loop-kind-preserved {𝓁} : values-take_all-loop-kind-preserved-goal {𝓁}
+values-take_all-loop-kind-preserved known =
+    let (done, kinds-are, typed, bytes-are) = known.loop-kind.invariant in
+    let values = known.loop-kind.values in
+    let kind = known.in-Some.field-0.now in
+    let (value, after) = known.in_ok-value.field-0 in
+    let (has, is) = known.take-value.ensures.value known.in_ok-value.field-0 known.in_ok-value.is in
+    let next : known.loop-kind.kind-iterator ≡ kind ∷ known.borrow-next.new =
+      grind only (known.next.ensures.value, known.in-Some.is) in
+    let pushed = known.push.ensures.value in
+    (done ++ kind ∷ [],
+      kinds-are ∙ ap (λ it. done ++ it) next ∙ sym (append_assoc done (kind ∷ []) known.borrow-next.new),
+      subst (λ it. HaveTypes it (done ++ kind ∷ [])) (sym pushed) (one-typed values done value kind typed has),
+      bytes-are ∙ ap (λ it. all_written values ++ it) is
+        ∙ sym (append_assoc (all_written values) (written value) after.now)
+        ∙ ap (λ it. it ++ after.now) (sym (ap all_written pushed ∙ one-written values value)))

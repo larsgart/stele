@@ -1,7 +1,7 @@
 # Records and indexes
 
 A new crate, `records/`, on top of `engine/`. It keeps tables of typed rows, with secondary and unique indexes, in the
-store's one sorted map. Only step 1 below is built. What the crate adds is one promise, to be proved: **an index never
+store's one sorted map. Steps 1 and 2 below are built. What the crate adds is one promise, to be proved: **an index never
 disagrees with its table.**
 
 ## Use
@@ -77,7 +77,8 @@ A database is, for each table, a sorted list of rows with distinct primary keys.
 1. **Chain calls.** Done. An insert is several `put`s in a row. Each used to need the tree's height, which only the
    proof of the call before knew. Now the store keeps the height, so a contract reads the entries off the store itself.
    `examples/rename/` is the first proof of a whole transaction.
-2. **Encode.** Values to ordered bytes and back, proved.
+2. **Encode.** Done. Values to ordered bytes and back (`records/src/values.rt`), proved in `records/specs/Order.antt`: rows
+   compare as their bytes do, and the same bytes never read as two different rows.
 3. **Tables without indexes:** `insert`, `replace`, `get`, `delete` and `scan` by primary key, with the schema check.
 4. **Indexes**, then unique ones, with random histories against a plain model in `check.sh`.
 5. Records in the command line and the README.

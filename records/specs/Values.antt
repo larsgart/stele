@@ -1,0 +1,69 @@
+-- How values are written: so that the bytes are in the order of the values.
+
+from Rattle.core.specs.Numbers.Bits use big_endian
+from Rattle.records.types use
+    Bool as Truth, Bytes, I64, Text, U64, values-Type as Kind, values-Value as Value
+from Rattle.tree.specs.Map use less
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, false, ltb, true, ℕ, ⊤, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌
+from Prim.Native.Nat use suc, zero
+
+-- 2^63 more, so that the negative numbers come first.
+abbrev pub shifted : ℤ → ℕ
+shifted (pos n) = n + 2 ^ 63
+shifted (negsuc n) = 2 ^ 63 - suc n
+
+-- From -2^63 to 2^63 - 1.
+abbrev pub IsI64 : ℤ → Type 0
+IsI64 (pos n) = n < 2 ^ 63
+IsI64 (negsuc n) = n < 2 ^ 63
+
+-- Each 0 is written as 0 255, so that 0 0 can only be the end.
+abbrev pub inside : List ℕ → List ℕ
+inside [] = []
+inside (zero ∷ rest) = 0 ∷ 255 ∷ inside rest
+inside (suc n ∷ rest) = suc n ∷ inside rest
+
+abbrev pub escaped : List ℕ → List ℕ
+escaped own = inside own ++ 0 ∷ 0 ∷ []
+
+abbrev pub written : Value → List ℕ
+written (U64 n) = big_endian 8 n
+written (I64 n) = big_endian 8 (shifted n)
+written (Truth b) = cond b 1 0 ∷ []
+written (Text text) = escaped text
+written (Bytes bytes) = escaped bytes
+
+abbrev pub HasType : Value → Kind → Type 0
+HasType (U64 n) U64 = n < 2 ^ 64
+HasType (I64 n) I64 = IsI64 n
+HasType (Truth _) Truth = ⊤
+HasType (Text _) Text = ⊤
+HasType (Bytes _) Bytes = ⊤
+HasType _ _ = ⊥
+
+-- Which of two values of one type comes first. Text is compared by its bytes, which is by its characters' numbers.
+abbrev pub before : Value → Value → Bool
+before (U64 a) (U64 b) = ltb a b
+before (I64 a) (I64 b) = ltb (shifted a) (shifted b)
+before (Truth a) (Truth b) = cond a false b
+before (Text a) (Text b) = less a b
+before (Bytes a) (Bytes b) = less a b
+before _ _ = false
+
+-- ---- Several values, one after another
+
+abbrev pub all_written : List Value → List ℕ
+all_written [] = []
+all_written (value ∷ rest) = written value ++ all_written rest
+
+abbrev pub HaveTypes : List Value → List Kind → Type 0
+HaveTypes [] [] = ⊤
+HaveTypes (value ∷ rest) (kind ∷ kinds) = HasType value kind × HaveTypes rest kinds
+HaveTypes _ _ = ⊥
+
+-- The first column that differs decides.
+abbrev pub all_before : List Value → List Value → Bool
+all_before (a ∷ one) (b ∷ other) = cond (before a b) true (cond (before b a) false (all_before one other))
+all_before _ _ = false

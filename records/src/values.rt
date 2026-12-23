@@ -1,0 +1,163 @@
+//! Values as bytes. The order of the bytes is the order of the values, and no value's bytes are the start of another's.
+//!
+//! `specs/Values.antt` says how each type is written, and `specs/Order.antt` proves that this keeps the order.
+
+const TOP: u64 = 1 << 63;
+
+#[derive(Clone, Copy, Drop)]
+pub enum Type {
+    U64,
+    I64,
+    Bool,
+    Text,
+    Bytes,
+}
+
+#[derive(Drop)]
+pub enum Value {
+    U64(u64),
+    I64(i64),
+    Bool(bool),
+    Text(String),
+    Bytes(Vec<u8>),
+}
+
+// ---- Writing
+
+/// Writes several values, one after another. The first in which two rows differ decides their order.
+pub fn push_all(bytes: &mut Vec<u8>, values: &[Value])
+    ensures { bytes.new ≡ bytes.old ++ specs.values.all_written values.now }
+{
+    for value in values {
+        push(bytes, value);
+    }
+}
+
+pub fn push(bytes: &mut Vec<u8>, value: &Value)
+    ensures { bytes.new ≡ bytes.old ++ specs.values.written value.now }
+{
+    match value {
+        Value::U64(n) => bytes.extend_from_slice(&n.to_be_bytes()),
+        Value::I64(n) => bytes.extend_from_slice(&shift(*n).to_be_bytes()),
+        Value::Bool(b) => bytes.push(if *b { 1 } else { 0 }),
+        Value::Text(text) => push_escaped(bytes, text.as_bytes()),
+        Value::Bytes(own) => push_escaped(bytes, own),
+    }
+}
+
+/// Moves the least number to 0.
+fn shift(n: i64) -> u64
+    ensures { result ≡ specs.values.shifted n }
+{
+    if n < 0 { (n - i64::MIN) as u64 } else { n as u64 + TOP }
+}
+
+fn push_escaped(bytes: &mut Vec<u8>, own: &[u8])
+    ensures { bytes.new ≡ bytes.old ++ specs.values.escaped own.now }
+{
+    for byte in own {
+        bytes.push(*byte);
+        if *byte == 0 {
+            bytes.push(255);
+        }
+    }
+    bytes.push(0);
+    bytes.push(0);
+}
+
+// ---- Reading. None if no value of the type is written there.
+
+/// Reads a value of each type, and returns what is left.
+pub fn take_all<'a>(kinds: &[Type], bytes: &'a [u8]) -> Option<(Vec<Value>, &'a [u8])>
+    ensures {
+        (out : _) → result ≡ Some out
+        → specs.values.HaveTypes out.0 kinds.now × (bytes.now ≡ specs.values.all_written out.0 ++ out.1.now)
+    }
+{
+    let mut values = Vec::new();
+    let mut rest = bytes;
+    for kind in kinds {
+        let (value, after) = take(*kind, rest)?;
+        values.push(value);
+        rest = after;
+    }
+    Some((values, rest))
+}
+
+/// Reads the value that the bytes start with, and returns what is left.
+pub fn take(kind: Type, bytes: &[u8]) -> Option<(Value, &[u8])>
+    ensures {
+        (out : _) → result ≡ Some out
+        → specs.values.HasType out.0 kind × (bytes.now ≡ specs.values.written out.0 ++ out.1.now)
+    }
+{
+    match kind {
+        Type::U64 => {
+            let (n, rest) = take_number(bytes)?;
+            Some((Value::U64(n), rest))
+        }
+        Type::I64 => {
+            let (n, rest) = take_number(bytes)?;
+            Some((Value::I64(unshift(n)), rest))
+        }
+        Type::Bool => match bytes {
+            [0, rest @ ..] => Some((Value::Bool(false), rest)),
+            [1, rest @ ..] => Some((Value::Bool(true), rest)),
+            _ => None,
+        },
+        Type::Text => {
+            let (own, rest) = take_escaped(bytes)?;
+            let Ok(text) = String::from_utf8(own) else {
+                return None;
+            };
+            Some((Value::Text(text), rest))
+        }
+        Type::Bytes => {
+            let (own, rest) = take_escaped(bytes)?;
+            Some((Value::Bytes(own), rest))
+        }
+    }
+}
+
+fn unshift(n: u64) -> i64
+    ensures { specs.values.shifted result ≡ n }
+{
+    if n < TOP { n as i64 + i64::MIN } else { (n - TOP) as i64 }
+}
+
+fn take_number(bytes: &[u8]) -> Option<(u64, &[u8])>
+    ensures {
+        (out : _) → result ≡ Some out → (out.0 < 2 ^ 64) × (bytes.now ≡ specs.bits.big_endian 8 out.0 ++ out.1.now)
+    }
+{
+    let [a, b, c, d, e, f, g, h, rest @ ..] = bytes else {
+        return None;
+    };
+    Some((u64::from_be_bytes([*a, *b, *c, *d, *e, *f, *g, *h]), rest))
+}
+
+fn take_escaped(bytes: &[u8]) -> Option<(Vec<u8>, &[u8])>
+    ensures { (out : _) → result ≡ Some out → bytes.now ≡ specs.values.escaped out.0 ++ out.1.now }
+{
+    let mut own = Vec::new();
+    let mut rest = bytes;
+    loop {
+        let [byte, after @ ..] = rest else {
+            return None;
+        };
+        rest = after;
+        if *byte == 0 {
+            let [mark, after @ ..] = rest else {
+                return None;
+            };
+            rest = after;
+            if *mark == 0 {
+                return Some((own, rest));
+            }
+            if *mark != 255 {
+                return None;
+            }
+        }
+        own.push(*byte);
+    }
+}

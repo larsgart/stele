@@ -1,0 +1,31 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.records.crate.given use
+    values-push_all-given, values-push_escaped-given, values-take_all-given, values-take_escaped-given
+from Rattle.records.types use values-Type as Kind
+from Rattle.records.specs.Values use HaveTypes, all_written, escaped, inside
+from RattleGenerated.Prelude use List, ◌++◌, ◌≡◌
+
+abbrev pub values-push_escaped {𝓁} : values-push_escaped-given {𝓁, _}
+values-push_escaped = record {
+  loop-byte = λ now. now.bytes.old ++ escaped now.byte-iterator ≡ now.args.bytes.old ++ escaped now.own.now;
+}
+
+abbrev pub values-take_escaped {𝓁} : values-take_escaped-given {𝓁, _}
+values-take_escaped = record {
+  loop-rest = λ now. now.args.bytes.now ≡ inside now.own ++ now.rest.now;
+}
+
+abbrev pub values-push_all {𝓁} : values-push_all-given {𝓁, _}
+values-push_all = record {
+  loop-value = λ now.
+    now.bytes.old ++ all_written now.value-iterator ≡ now.args.bytes.old ++ all_written now.values.now;
+}
+
+abbrev pub values-take_all {𝓁} : values-take_all-given {𝓁, _}
+values-take_all = record {
+  loop-kind = λ now.
+    (done : List Kind) × (now.kinds.now ≡ done ++ now.kind-iterator) × HaveTypes now.values done
+    × (now.args.bytes.now ≡ all_written now.values ++ now.rest.now);
+}

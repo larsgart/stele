@@ -1,0 +1,6 @@
+//! Typed records on top of the store. `docs/records.md` says what is planned.
+#![targets("x86_64-linux")]
+
+pub mod values;
+
+pub use crate::values::{Type, Value};

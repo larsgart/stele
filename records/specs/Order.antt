@@ -1,0 +1,209 @@
+-- The bytes are in the order of the values.
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Numbers.Bits use big_endian
+from Rattle.records.specs.Values use
+    HasType, HaveTypes, IsI64, all_before, all_written, before, escaped, inside, shifted, written
+from Rattle.records.types use Bool as Truth, Bytes, I64, Text, U64, values-Type as Kind, values-Value as Value
+from Rattle.tree.specs.Map use less
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from Prim.Native.Nat use suc, zero
+from native.Nat use add-mul-mod_self_left, mod-add-div, mod-eq_of_lt, mod-lt, mul-le-mul_left, one-le-pow, pow-add
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, eqb, false, inl, inr, ltb, refl, true, ℕ, ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from std.List use append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+ruleset default_tactic = (auto, append_assoc)
+
+-- What comes first is decided by these two, and only if neither is first, by what follows them.
+abbrev pub then : Bool → Bool → Bool → Bool
+then first second rest = cond first true (cond second false rest)
+
+pub inside-append : (a b : List ℕ) → inside (a ++ b) ≡ inside a ++ inside b
+inside-append [] _ = refl
+inside-append (zero ∷ a) b = ap (λ it. 0 ∷ 255 ∷ it) (inside-append a b)
+inside-append (suc n ∷ a) b = ap (λ it. suc n ∷ it) (inside-append a b)
+
+inside-order :
+    (a b x y : List ℕ)
+    → less (inside a ++ 0 ∷ 0 ∷ x) (inside b ++ 0 ∷ 0 ∷ y) ≡ then (less a b) (less b a) (less x y)
+inside-order [] [] _ _ = refl
+inside-order [] (zero ∷ _) _ _ = grind
+inside-order [] (suc _ ∷ _) _ _ = grind
+inside-order (zero ∷ _) [] _ _ = grind
+inside-order (suc _ ∷ _) [] _ _ = grind
+inside-order (zero ∷ a) (zero ∷ b) x y = inside-order a b x y
+inside-order (zero ∷ _) (suc _ ∷ _) _ _ = grind
+inside-order (suc _ ∷ _) (zero ∷ _) _ _ = grind
+inside-order (suc n ∷ a) (suc m ∷ b) x y =
+    let more = inside-order a b x y in
+    grind only (more)
+
+digits : (P n : ℕ) → 0 < P → n % (256 * P) ≡ n / P % 256 * P + n % P
+digits P n some =
+    let digit = n / P % 256 in
+    let high = n / P / 256 in
+    let low = n % P in
+    let small : low < P = mod-lt n some in
+    let one : digit < 256 = omega in
+    let scaled : P * digit ≤ P * 255 = mul-le-mul_left P (omega only (one)) in
+    let top = ap (λ it. P * it) (mod-add-div (n / P) 256) in
+    let split : n ≡ digit * P + low + 256 * P * high = omega only (mod-add-div n P, top) in
+    ap (λ it. it % (256 * P)) split ∙ add-mul-mod_self_left (digit * P + low) (256 * P) high
+    ∙ mod-eq_of_lt (omega only (small, scaled))
+
+power : (count : ℕ) → 2 ^ (8 * count) ≡ 256 ^ count
+power zero = refl
+power (suc count) =
+    let more = power count in
+    let apart : 8 * suc count ≡ 8 * count + 8 = omega in
+    ap (λ n. 2 ^ n) apart ∙ pow-add 2 (8 * count) 8 ∙ omega only (more)
+
+lower : (d e p q P : ℕ) → d < e → p < P → d * P + p < e * P + q
+lower d e p q P less small =
+    let scaled : P * suc d ≤ P * e = mul-le-mul_left P less in
+    omega only (scaled, small)
+
+-- The first digit decides, unless it is the same.
+first-digit :
+    (d e p q P : ℕ) (rest : Bool) → p < P → q < P
+    → cond (eqb d e) (then (ltb p q) (ltb q p) rest) (ltb d e)
+      ≡ then (ltb (d * P + p) (e * P + q)) (ltb (e * P + q) (d * P + p)) rest
+first-digit d e p q P rest small small' =
+    elim (which d e) [
+      | inl is ↦ let further = lower d e p q P is small in grind only (is, further)
+      | inr (inl same) ↦
+        subst
+          (λ e. cond (eqb d e) (then (ltb p q) (ltb q p) rest) (ltb d e)
+            ≡ then (ltb (d * P + p) (e * P + q)) (ltb (e * P + q) (d * P + p)) rest)
+          same grind
+      | inr (inr is) ↦ let further = lower e d q p P is small' in grind only (is, further)
+    ]
+  where
+    which : (d e : ℕ) → (d < e) ⊎ (d ≡ e) ⊎ (e < d)
+    which d e = grind
+
+number-order :
+    (count a b : ℕ) (x y : List ℕ)
+    → less (big_endian count a ++ x) (big_endian count b ++ y)
+      ≡ then (ltb (a % 256 ^ count) (b % 256 ^ count)) (ltb (b % 256 ^ count) (a % 256 ^ count)) (less x y)
+number-order zero a b x y = grind
+number-order (suc count) a b x y =
+    let P = 256 ^ count in
+    let some : 0 < P = one-le-pow count 256 omega in
+    let same : 256 ^ suc count ≡ 256 * P = omega in
+    let whole = λ (n : ℕ). ap (λ it. n % it) same ∙ digits P n some in
+    let d = a / P % 256 in
+    let e = b / P % 256 in
+    let p = a % P in
+    let q = b % P in
+    let Goal = λ (m n : ℕ). then (ltb m n) (ltb n m) (less x y) in
+    ap (λ it. cond (eqb (a / it % 256) (b / it % 256)) (less (big_endian count a ++ x) (big_endian count b ++ y))
+        (ltb (a / it % 256) (b / it % 256))) (power count)
+    ∙ ap (λ it. cond (eqb d e) it (ltb d e)) (number-order count a b x y)
+    ∙ first-digit d e p q P (less x y) (mod-lt a some) (mod-lt b some)
+    ∙ ap (λ it. Goal it (e * P + q)) (sym (whole a))
+    ∙ ap (Goal (a % 256 ^ suc count)) (sym (whole b))
+
+number :
+    (a b : ℕ) (x y : List ℕ) → a < 2 ^ 64 → b < 2 ^ 64
+    → less (big_endian 8 a ++ x) (big_endian 8 b ++ y) ≡ then (ltb a b) (ltb b a) (less x y)
+number a b x y small small' =
+    let own : a % 256 ^ 8 ≡ a = mod-eq_of_lt small in
+    let other : b % 256 ^ 8 ≡ b = mod-eq_of_lt small' in
+    number-order 8 a b x y ∙ ap (λ it. then (ltb it (b % 256 ^ 8)) (ltb (b % 256 ^ 8) it) (less x y)) own
+    ∙ ap (λ it. then (ltb a it) (ltb it a) (less x y)) other
+
+shifted-small : (n : ℤ) → IsI64 n → shifted n < 2 ^ 64
+shifted-small (pos n) small = omega
+shifted-small (negsuc n) small = omega
+
+text :
+    (a b x y : List ℕ) → less (escaped a ++ x) (escaped b ++ y) ≡ then (less a b) (less b a) (less x y)
+text a b x y =
+    ap (λ it. less it (escaped b ++ y)) (append_assoc (inside a) (0 ∷ 0 ∷ []) x)
+    ∙ ap (less (inside a ++ 0 ∷ 0 ∷ x)) (append_assoc (inside b) (0 ∷ 0 ∷ []) y) ∙ inside-order a b x y
+
+truth :
+    (a b : Bool) (x y : List ℕ)
+    → less (cond a 1 0 ∷ x) (cond b 1 0 ∷ y) ≡ then (cond a false b) (cond b false a) (less x y)
+truth false false _ _ = grind
+truth false true _ _ = grind
+truth true false _ _ = grind
+truth true true _ _ = grind
+
+-- What `before` says of two values of one type is what their bytes say, whatever follows.
+pub written-order :
+    (kind : Kind) (a b : Value) (x y : List ℕ) → HasType a kind → HasType b kind
+    → less (written a ++ x) (written b ++ y) ≡ then (before a b) (before b a) (less x y)
+written-order U64 (U64 a) (U64 b) x y small small' = number a b x y small small'
+written-order I64 (I64 a) (I64 b) x y small small' = number (shifted a) (shifted b) x y (shifted-small a small) (shifted-small b small')
+written-order Truth (Truth a) (Truth b) x y _ _ = truth a b x y
+written-order Text (Text a) (Text b) x y _ _ = text a b x y
+written-order Bytes (Bytes a) (Bytes b) x y _ _ = text a b x y
+written-order _ _ _ _ _ never never' = absurd (grind only (never, never'))
+
+pub columns-order :
+    (kinds : List Kind) (one other : List Value) (x y : List ℕ) → HaveTypes one kinds → HaveTypes other kinds
+    → less (all_written one ++ x) (all_written other ++ y)
+      ≡ then (all_before one other) (all_before other one) (less x y)
+columns-order [] [] [] _ _ _ _ = refl
+columns-order (kind ∷ kinds) (a ∷ one) (b ∷ other) x y (typed, rest) (typed_too, rest_too) =
+    let first = written-order kind a b (all_written one ++ x) (all_written other ++ y) typed typed_too in
+    let more = columns-order kinds one other x y rest rest_too in
+    ap (λ it. less it (all_written (b ∷ other) ++ y)) (append_assoc (written a) (all_written one) x)
+    ∙ ap (less (written a ++ (all_written one ++ x))) (append_assoc (written b) (all_written other) y)
+    ∙ first ∙ grind only (more)
+columns-order _ _ _ _ _ never never' = absurd (grind only (never, never'))
+
+-- ---- Bytes can't be read in two ways
+
+itself : (key : List ℕ) → less key key ≡ false
+itself [] = refl
+itself (n ∷ rest) = let more = itself rest in grind only (more)
+
+neither : (a b : List ℕ) → less a b ≡ false → less b a ≡ false → a ≡ b
+neither [] [] _ _ = refl
+neither [] (_ ∷ _) never _ = absurd (grind only (never))
+neither (_ ∷ _) [] _ never = absurd (grind only (never))
+neither (n ∷ a) (m ∷ b) one other =
+    let same : n ≡ m = grind only (one, other) in
+    let more = neither a b (grind only (one, same)) (grind only (other, same)) in
+    ap (λ it. it ∷ a) same ∙ ap (λ it. m ∷ it) more
+
+shifted-same : (a b : ℤ) → IsI64 a → IsI64 b → shifted a ≡ shifted b → a ≡ b
+shifted-same (pos a) (pos b) _ _ same = ap pos (omega only (same))
+shifted-same (negsuc a) (negsuc b) small small' same = ap negsuc (omega only (small, small', same))
+shifted-same (pos a) (negsuc b) _ _ same = absurd (omega only (same))
+shifted-same (negsuc a) (pos b) _ _ same = absurd (omega only (same))
+
+one-value :
+    (kind : Kind) (a b : Value) → HasType a kind → HasType b kind → before a b ≡ false → before b a ≡ false → a ≡ b
+one-value U64 (U64 a) (U64 b) _ _ one other = ap U64 (grind only (one, other))
+one-value I64 (I64 a) (I64 b) small small' one other = ap I64 (shifted-same a b small small' (grind only (one, other)))
+one-value Truth (Truth a) (Truth b) _ _ one other = ap Truth (grind)
+one-value Text (Text a) (Text b) _ _ one other = ap Text (neither a b one other)
+one-value Bytes (Bytes a) (Bytes b) _ _ one other = ap Bytes (neither a b one other)
+one-value _ _ _ never never' _ _ = absurd (grind only (never, never'))
+
+-- If two values are written at the start of the same bytes, they are one, and so is what follows.
+pub same-start :
+    (kind : Kind) (a b : Value) (x y : List ℕ) → HasType a kind → HasType b kind
+    → written a ++ x ≡ written b ++ y → (a ≡ b) × (x ≡ y)
+same-start kind a b x y one other is =
+    let forth = sym (written-order kind a b x y one other) ∙ ap (less (written a ++ x)) (sym is) ∙ itself (written a ++ x) in
+    let back = sym (written-order kind b a y x other one) ∙ ap (less (written b ++ y)) is ∙ itself (written b ++ y) in
+    (one-value kind a b one other (grind only (forth)) (grind only (back)),
+      neither x y (grind only (forth, back)) (grind only (forth, back)))
+
+pub same-columns :
+    (kinds : List Kind) (one other : List Value) (x y : List ℕ) → HaveTypes one kinds → HaveTypes other kinds
+    → all_written one ++ x ≡ all_written other ++ y → (one ≡ other) × (x ≡ y)
+same-columns [] [] [] _ _ _ _ is = (refl, is)
+same-columns (kind ∷ kinds) (a ∷ one) (b ∷ other) x y (typed, rest) (typed_too, rest_too) is =
+    let (first, after) = same-start kind a b (all_written one ++ x) (all_written other ++ y) typed typed_too
+      (sym (append_assoc (written a) (all_written one) x) ∙ is ∙ append_assoc (written b) (all_written other) y) in
+    let (more, last) = same-columns kinds one other x y rest rest_too after in
+    (ap (λ it. it ∷ one) first ∙ ap (λ it. b ∷ it) more, last)
+same-columns _ _ _ _ _ never never' _ = absurd (grind only (never, never'))
