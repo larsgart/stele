@@ -74,6 +74,8 @@ A database is, for each table, a sorted list of rows with distinct primary keys.
 
 ## Steps
 
+`docs/next-prompt.md` has the remaining work in detail.
+
 1. **Chain calls.** Done. An insert is several `put`s in a row. Each used to need the tree's height, which only the
    proof of the call before knew. Now the store keeps the height, so a contract reads the entries off the store itself.
    `examples/rename/` is the first proof of a whole transaction.
